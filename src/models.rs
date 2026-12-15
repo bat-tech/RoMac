@@ -1,0 +1,391 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::path::PathBuf;
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Account {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    #[serde(default)]
+    pub alias: String,
+    #[serde(default = "default_group")]
+    pub group: String,
+    #[serde(default)]
+    pub description: String,
+    pub cookie: String,
+    pub added_at: DateTime<Utc>,
+    #[serde(default)]
+    pub last_used_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub last_validated_at: Option<DateTime<Utc>>,
+    #[serde(default = "default_true")]
+    pub cookie_valid: bool,
+    #[serde(default)]
+    pub auto_relaunch: bool,
+    #[serde(default)]
+    pub avatar_url: Option<String>,
+}
+
+fn default_group() -> String {
+    "Default".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Account {
+    pub fn display_label(&self) -> &str {
+        if !self.alias.trim().is_empty() {
+            &self.alias
+        } else {
+            &self.username
+        }
+    }
+
+    pub fn numeric_id(&self) -> Option<u64> {
+        self.id.parse::<u64>().ok()
+    }
+
+    pub fn is_cookie_stale(&self, warning_days: i64) -> bool {
+        (Utc::now() - self.added_at).num_days() >= warning_days
+    }
+}
+
+impl fmt::Debug for Account {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Account")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("display_name", &self.display_name)
+            .field("alias", &self.alias)
+            .field("group", &self.group)
+            .field("description", &self.description)
+            .field("cookie", &"[REDACTED]")
+            .field("added_at", &self.added_at)
+            .field("last_used_at", &self.last_used_at)
+            .field("last_validated_at", &self.last_validated_at)
+            .field("cookie_valid", &self.cookie_valid)
+            .field("auto_relaunch", &self.auto_relaunch)
+            .field("avatar_url", &self.avatar_url)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PresenceType {
+    Offline,
+    Online,
+    InGame,
+    InStudio,
+    #[default]
+    Unknown,
+}
+
+impl PresenceType {
+    pub fn from_api_code(code: u64) -> Self {
+        match code {
+            0 => Self::Offline,
+            1 => Self::Online,
+            2 => Self::InGame,
+            3 => Self::InStudio,
+            _ => Self::Unknown,
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Offline => "Offline",
+            Self::Online => "Online",
+            Self::InGame => "In Game",
+            Self::InStudio => "In Studio",
+            Self::Unknown => "Unknown",
+        }
+    }
+
+    pub fn sort_rank(&self) -> u8 {
+        match self {
+            Self::InGame => 0,
+            Self::Online => 1,
+            Self::InStudio => 2,
+            Self::Offline => 3,
+            Self::Unknown => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PresenceInfo {
+    pub presence_type: PresenceType,
+    pub last_location: String,
+    pub place_id: Option<u64>,
+    pub game_id: Option<String>,
+    pub root_place_id: Option<u64>,
+    pub universe_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaunchTarget {
+    Place {
+        place_id: u64,
+    },
+    Job {
+        place_id: u64,
+        job_id: String,
+    },
+    PrivateServer {
+        place_id: u64,
+        access_code: Option<String>,
+        link_code: Option<String>,
+    },
+    FollowUser {
+        user_id: u64,
+        username: Option<String>,
+    },
+}
+
+impl LaunchTarget {
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Place { place_id } => format!("Place {place_id}"),
+            Self::Job { place_id, job_id } => {
+                let short = if job_id.len() > 8 {
+                    &job_id[..8]
+                } else {
+                    job_id
+                };
+                format!("Place {place_id} (Job {short}...)")
+            }
+            Self::PrivateServer { place_id, .. } => format!("VIP Place {place_id}"),
+            Self::FollowUser { user_id, username } => match username {
+                Some(name) => format!("Follow {name} ({user_id})"),
+                None => format!("Follow User {user_id}"),
+            },
+        }
+    }
+
+    pub fn place_id(&self) -> Option<u64> {
+        match self {
+            Self::Place { place_id }
+            | Self::Job { place_id, .. }
+            | Self::PrivateServer { place_id, .. } => Some(*place_id),
+            Self::FollowUser { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GameInfo {
+    pub place_id: u64,
+    #[serde(default)]
+    pub universe_id: Option<u64>,
+    pub name: String,
+    #[serde(default)]
+    pub creator: String,
+    #[serde(default)]
+    pub playing: Option<u64>,
+    #[serde(default)]
+    pub visits: Option<u64>,
+    #[serde(default)]
+    pub icon_url: Option<String>,
+    #[serde(default)]
+    pub last_played_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SortMode {
+    #[default]
+    GroupThenName,
+    Username,
+    Alias,
+    LastUsed,
+    Status,
+}
+
+impl SortMode {
+    pub fn all() -> &'static [SortMode] {
+        &[
+            Self::GroupThenName,
+            Self::Username,
+            Self::Alias,
+            Self::LastUsed,
+            Self::Status,
+        ]
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::GroupThenName => "Group + Name",
+            Self::Username => "Username",
+            Self::Alias => "Alias",
+            Self::LastUsed => "Last Used",
+            Self::Status => "Status",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum VaultAuthMode {
+    #[default]
+    Keychain,
+    Password,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub roblox_app_path: PathBuf,
+    pub bulk_launch_delay_ms: u64,
+    pub presence_poll_secs: u64,
+    pub auto_relaunch_enabled: bool,
+    pub relaunch_check_secs: u64,
+    pub relaunch_grace_secs: u64,
+    pub relaunch_disconnect_strikes: u32,
+    pub relaunch_cooldown_secs: u64,
+    pub cookie_warning_days: i64,
+    pub dark_mode: bool,
+    pub sort_mode: SortMode,
+    pub sort_ascending: bool,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            roblox_app_path: PathBuf::from("/Applications/Roblox.app"),
+            bulk_launch_delay_ms: 2500,
+            presence_poll_secs: 20,
+            auto_relaunch_enabled: false,
+            relaunch_check_secs: 15,
+            relaunch_grace_secs: 45,
+            relaunch_disconnect_strikes: 2,
+            relaunch_cooldown_secs: 30,
+            cookie_warning_days: 20,
+            dark_mode: true,
+            sort_mode: SortMode::GroupThenName,
+            sort_ascending: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct VaultData {
+    pub accounts: Vec<Account>,
+}
+
+pub fn sort_accounts(
+    accounts: &mut [Account],
+    presences: &std::collections::HashMap<String, PresenceInfo>,
+    running_ids: &std::collections::HashSet<String>,
+    mode: SortMode,
+    ascending: bool,
+) {
+    accounts.sort_by(|a, b| {
+        let ord = match mode {
+            SortMode::GroupThenName => a
+                .group
+                .to_lowercase()
+                .cmp(&b.group.to_lowercase())
+                .then_with(|| a.username.to_lowercase().cmp(&b.username.to_lowercase())),
+            SortMode::Username => a.username.to_lowercase().cmp(&b.username.to_lowercase()),
+            SortMode::Alias => a
+                .display_label()
+                .to_lowercase()
+                .cmp(&b.display_label().to_lowercase()),
+            SortMode::LastUsed => a.last_used_at.cmp(&b.last_used_at),
+            SortMode::Status => {
+                let a_run = if running_ids.contains(&a.id) { 0 } else { 1 };
+                let b_run = if running_ids.contains(&b.id) { 0 } else { 1 };
+                let a_rank = presences
+                    .get(&a.id)
+                    .map(|p| p.presence_type.sort_rank())
+                    .unwrap_or(5);
+                let b_rank = presences
+                    .get(&b.id)
+                    .map(|p| p.presence_type.sort_rank())
+                    .unwrap_or(5);
+                a_run
+                    .cmp(&b_run)
+                    .then_with(|| a_rank.cmp(&b_rank))
+                    .then_with(|| a.username.to_lowercase().cmp(&b.username.to_lowercase()))
+            }
+        };
+        if ascending {
+            ord
+        } else {
+            ord.reverse()
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{HashMap, HashSet};
+
+    fn make_acct(id: &str, username: &str, group: &str, alias: &str) -> Account {
+        Account {
+            id: id.to_string(),
+            username: username.to_string(),
+            display_name: username.to_string(),
+            alias: alias.to_string(),
+            group: group.to_string(),
+            description: String::new(),
+            cookie: "cookie".to_string(),
+            added_at: Utc::now(),
+            last_used_at: None,
+            last_validated_at: None,
+            cookie_valid: true,
+            auto_relaunch: false,
+            avatar_url: None,
+        }
+    }
+
+    #[test]
+    fn sort_by_group_then_name() {
+        let mut accounts = vec![
+            make_acct("1", "zack", "Farm", ""),
+            make_acct("2", "alice", "Main", ""),
+            make_acct("3", "bob", "Farm", ""),
+        ];
+        let presences = HashMap::new();
+        let running = HashSet::new();
+        sort_accounts(&mut accounts, &presences, &running, SortMode::GroupThenName, true);
+        assert_eq!(accounts[0].username, "bob");
+        assert_eq!(accounts[1].username, "zack");
+        assert_eq!(accounts[2].username, "alice");
+    }
+
+    #[test]
+    fn sort_by_status_puts_running_first() {
+        let mut accounts = vec![
+            make_acct("1", "idle_user", "Default", ""),
+            make_acct("2", "active_user", "Default", ""),
+        ];
+        let mut presences = HashMap::new();
+        presences.insert(
+            "1".to_string(),
+            PresenceInfo {
+                presence_type: PresenceType::Online,
+                ..Default::default()
+            },
+        );
+        let mut running = HashSet::new();
+        running.insert("2".to_string());
+        sort_accounts(&mut accounts, &presences, &running, SortMode::Status, true);
+        assert_eq!(accounts[0].id, "2");
+        assert_eq!(accounts[1].id, "1");
+    }
+
+    #[test]
+    fn account_debug_redacts_cookie() {
+        let mut acct = make_acct("1", "alice", "Default", "");
+        acct.cookie = "SUPER_SECRET_COOKIE_TOKEN".to_string();
+        let dbg = format!("{acct:?}");
+        assert!(!dbg.contains("SUPER_SECRET_COOKIE_TOKEN"));
+        assert!(dbg.contains("[REDACTED]"));
+    }
+}
