@@ -72,6 +72,10 @@ chmod +x scripts/bundle_app.sh scripts/build_dmg.sh
 ./scripts/build_dmg.sh
 ```
 
+## Support
+
+If you find RoMac useful, you can support development on [Buy Me a Coffee](https://buymeacoffee.com/nowbat).
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

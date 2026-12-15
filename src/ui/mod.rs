@@ -37,7 +37,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 const MAX_TEXTURE_DIM: u32 = 1024;
 // Replace with your Buy Me a Coffee slug/URL (must stay https://buymeacoffee.com/...)
-pub const BUY_ME_A_COFFEE_URL: &str = "https://buymeacoffee.com/YOUR_USERNAME";
+pub const BUY_ME_A_COFFEE_URL: &str = "https://buymeacoffee.com/nowbat";
 
 pub fn open_buy_me_a_coffee() -> anyhow::Result<()> {
     let parsed = url::Url::parse(BUY_ME_A_COFFEE_URL)?;
