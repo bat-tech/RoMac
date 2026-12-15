@@ -26,6 +26,45 @@ fn main() -> Result<()> {
         return login_webview::run_login_window();
     }
 
+    #[cfg(feature = "demo-capture")]
+    if let Some(pos) = args.iter().position(|a| a == "--capture-demo") {
+        let tab_arg = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("accounts");
+        let theme_arg = args.get(pos + 2).map(|s| s.as_str()).unwrap_or("dark");
+        let out_arg = args
+            .get(pos + 3)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("assets/screenshots/demo.png"));
+
+        let tab = match tab_arg {
+            "games" => app_state::MainTab::Games,
+            "settings" => app_state::MainTab::Settings,
+            _ => app_state::MainTab::Accounts,
+        };
+        let dark_mode = theme_arg != "light";
+        let cfg = ui::DemoCaptureConfig {
+            tab,
+            dark_mode,
+            output_path: out_arg,
+        };
+
+        let mut viewport = egui::ViewportBuilder::default()
+            .with_inner_size([1060.0, 680.0])
+            .with_resizable(false)
+            .with_title("RoMac — Roblox Account Manager for Mac");
+        if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
+            viewport = viewport.with_icon(icon);
+        }
+        return eframe::run_native(
+            "RoMac",
+            eframe::NativeOptions {
+                viewport,
+                ..Default::default()
+            },
+            Box::new(move |cc| Ok(Box::new(RamMacApp::new_demo(cc, cfg)))),
+        )
+        .map_err(|e| anyhow::anyhow!("eframe error: {e}"));
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

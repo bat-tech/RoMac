@@ -57,49 +57,51 @@ pub fn render_games_tab(
 
     // Centered segmented sub-tab control
     ui.vertical_centered(|ui| {
-        Frame::new()
-            .fill(t.input)
-            .stroke(Stroke::new(1.0_f32, t.border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(Margin::same(3))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    if segmented_tab_button(
-                        ui,
-                        t,
-                        state.sub_tab == GamesSubTab::Recent,
-                        "Recent & Pinned",
-                        124.0,
-                    )
-                    .clicked()
-                    {
-                        state.sub_tab = GamesSubTab::Recent;
-                    }
-                    if segmented_tab_button(
-                        ui,
-                        t,
-                        state.sub_tab == GamesSubTab::Favorites,
-                        "Favorites",
-                        96.0,
-                    )
-                    .clicked()
-                    {
-                        state.sub_tab = GamesSubTab::Favorites;
-                    }
-                    if segmented_tab_button(
-                        ui,
-                        t,
-                        state.sub_tab == GamesSubTab::Search,
-                        "Search / Place ID",
-                        130.0,
-                    )
-                    .clicked()
-                    {
-                        state.sub_tab = GamesSubTab::Search;
-                    }
+        ui.allocate_ui(egui::vec2(362.0, 30.0), |ui| {
+            Frame::new()
+                .fill(t.input)
+                .stroke(Stroke::new(1.0_f32, t.border))
+                .corner_radius(CornerRadius::same(8))
+                .inner_margin(Margin::same(3))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.sub_tab == GamesSubTab::Recent,
+                            "Recent & Pinned",
+                            124.0,
+                        )
+                        .clicked()
+                        {
+                            state.sub_tab = GamesSubTab::Recent;
+                        }
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.sub_tab == GamesSubTab::Favorites,
+                            "Favorites",
+                            96.0,
+                        )
+                        .clicked()
+                        {
+                            state.sub_tab = GamesSubTab::Favorites;
+                        }
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.sub_tab == GamesSubTab::Search,
+                            "Search / Place ID",
+                            130.0,
+                        )
+                        .clicked()
+                        {
+                            state.sub_tab = GamesSubTab::Search;
+                        }
+                    });
                 });
-            });
+        });
     });
 
     ui.add_space(6.0);

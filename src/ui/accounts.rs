@@ -282,7 +282,7 @@ pub fn render_accounts_tab(
         .column(Column::remainder().at_least(185.0)) // Presence
         .column(Column::exact(100.0)) // Session
         .column(Column::exact(80.0)) // Relaunch
-        .column(Column::exact(205.0)) // Actions
+        .column(Column::exact(248.0)) // Actions
         .header(30.0, |mut header| {
             header.col(|ui| {
                 ui.centered_and_justified(|ui| {

@@ -97,6 +97,24 @@ pub struct RamMacApp {
 
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     evt_rx: mpsc::UnboundedReceiver<WorkerEvent>,
+    #[cfg(feature = "demo-capture")]
+    demo_capture: Option<DemoRuntimeState>,
+}
+
+#[cfg(feature = "demo-capture")]
+pub struct DemoCaptureConfig {
+    pub tab: MainTab,
+    pub dark_mode: bool,
+    pub output_path: std::path::PathBuf,
+}
+
+#[cfg(feature = "demo-capture")]
+struct DemoRuntimeState {
+    output_path: std::path::PathBuf,
+    frame_idx: u32,
+    saved: bool,
+    _cmd_rx: mpsc::UnboundedReceiver<UiCommand>,
+    _evt_tx: mpsc::UnboundedSender<WorkerEvent>,
 }
 
 impl RamMacApp {
@@ -149,6 +167,351 @@ impl RamMacApp {
             browser_login_busy: false,
             cmd_tx,
             evt_rx,
+            #[cfg(feature = "demo-capture")]
+            demo_capture: None,
+        }
+    }
+
+    #[cfg(feature = "demo-capture")]
+    pub fn new_demo(cc: &eframe::CreationContext<'_>, cfg: DemoCaptureConfig) -> Self {
+        use crate::models::{PresenceType, SortMode};
+        use std::path::PathBuf;
+
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        let config = AppConfig {
+            dark_mode: cfg.dark_mode,
+            auto_relaunch_enabled: true,
+            sort_mode: SortMode::GroupThenName,
+            sort_ascending: true,
+            ..Default::default()
+        };
+        let theme = apply_macos_theme(&cc.egui_ctx, config.dark_mode);
+
+        let paths = AppPaths {
+            instances_dir: PathBuf::from("~/Library/Application Support/romac/instances"),
+            image_cache_dir: PathBuf::from("~/Library/Application Support/romac/cache/images"),
+            vault_file: PathBuf::from("~/Library/Application Support/romac/vault.enc"),
+            config_file: PathBuf::from("~/Library/Application Support/romac/config.json"),
+            recent_games_file: PathBuf::from("~/Library/Application Support/romac/recent_games.json"),
+            pinned_games_file: PathBuf::from("~/Library/Application Support/romac/pinned_games.json"),
+        };
+
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (evt_tx, evt_rx) = mpsc::unbounded_channel();
+
+        let now = Utc::now();
+        let accounts = vec![
+            Account {
+                id: "100001".into(),
+                username: "AlexBuilder".into(),
+                display_name: "Alex".into(),
+                alias: "Main".into(),
+                group: "Mains".into(),
+                description: "Primary account".into(),
+                cookie: "demo-redacted".into(),
+                added_at: now - chrono::Duration::days(3),
+                last_used_at: Some(now - chrono::Duration::minutes(12)),
+                last_validated_at: Some(now),
+                cookie_valid: true,
+                auto_relaunch: true,
+                avatar_url: Some("demo://avatar/100001".into()),
+            },
+            Account {
+                id: "100002".into(),
+                username: "SkyTrader_Alt".into(),
+                display_name: "SkyTrader".into(),
+                alias: "Trading".into(),
+                group: "Alts".into(),
+                description: "Trade hub session".into(),
+                cookie: "demo-redacted".into(),
+                added_at: now - chrono::Duration::days(5),
+                last_used_at: Some(now - chrono::Duration::minutes(10)),
+                last_validated_at: Some(now),
+                cookie_valid: true,
+                auto_relaunch: true,
+                avatar_url: Some("demo://avatar/100002".into()),
+            },
+            Account {
+                id: "100003".into(),
+                username: "NovaGrind01".into(),
+                display_name: "Nova".into(),
+                alias: "AFK #1".into(),
+                group: "Farm".into(),
+                description: String::new(),
+                cookie: "demo-redacted".into(),
+                added_at: now - chrono::Duration::days(8),
+                last_used_at: Some(now - chrono::Duration::hours(2)),
+                last_validated_at: Some(now),
+                cookie_valid: true,
+                auto_relaunch: true,
+                avatar_url: Some("demo://avatar/100003".into()),
+            },
+            Account {
+                id: "100004".into(),
+                username: "PixelScout99".into(),
+                display_name: "PixelScout".into(),
+                alias: "Event Alt".into(),
+                group: "Alts".into(),
+                description: String::new(),
+                cookie: "demo-redacted".into(),
+                added_at: now - chrono::Duration::days(24),
+                last_used_at: Some(now - chrono::Duration::days(6)),
+                last_validated_at: Some(now - chrono::Duration::days(24)),
+                cookie_valid: true,
+                auto_relaunch: false,
+                avatar_url: Some("demo://avatar/100004".into()),
+            },
+            Account {
+                id: "100005".into(),
+                username: "CobaltDev".into(),
+                display_name: "Cobalt".into(),
+                alias: "Studio".into(),
+                group: "Dev".into(),
+                description: String::new(),
+                cookie: "demo-redacted".into(),
+                added_at: now - chrono::Duration::days(2),
+                last_used_at: Some(now - chrono::Duration::hours(5)),
+                last_validated_at: Some(now),
+                cookie_valid: true,
+                auto_relaunch: false,
+                avatar_url: Some("demo://avatar/100005".into()),
+            },
+        ];
+
+        let mut presences = HashMap::new();
+        presences.insert(
+            "100001".into(),
+            PresenceInfo {
+                presence_type: PresenceType::InGame,
+                last_location: "Blox Fruits".into(),
+                place_id: Some(2753915549),
+                game_id: Some("demo-job-1".into()),
+                root_place_id: Some(2753915549),
+                universe_id: Some(994732206),
+            },
+        );
+        presences.insert(
+            "100002".into(),
+            PresenceInfo {
+                presence_type: PresenceType::InGame,
+                last_location: "Pet Simulator 99!".into(),
+                place_id: Some(8737899170),
+                game_id: Some("demo-job-2".into()),
+                root_place_id: Some(8737899170),
+                universe_id: Some(3317771874),
+            },
+        );
+        presences.insert(
+            "100003".into(),
+            PresenceInfo {
+                presence_type: PresenceType::Online,
+                last_location: "Website".into(),
+                ..Default::default()
+            },
+        );
+        presences.insert(
+            "100004".into(),
+            PresenceInfo {
+                presence_type: PresenceType::Offline,
+                ..Default::default()
+            },
+        );
+        presences.insert(
+            "100005".into(),
+            PresenceInfo {
+                presence_type: PresenceType::InStudio,
+                last_location: "Roblox Studio".into(),
+                ..Default::default()
+            },
+        );
+
+        let mut running = HashMap::new();
+        running.insert(
+            "100001".into(),
+            RunningInstance {
+                pid: 48210,
+                clone_path: PathBuf::from(
+                    "~/Library/Application Support/romac/instances/Roblox_100001.app",
+                ),
+            },
+        );
+        running.insert(
+            "100002".into(),
+            RunningInstance {
+                pid: 48294,
+                clone_path: PathBuf::from(
+                    "~/Library/Application Support/romac/instances/Roblox_100002.app",
+                ),
+            },
+        );
+
+        let pinned_games = vec![
+            GameInfo {
+                place_id: 2753915549,
+                universe_id: Some(994732206),
+                name: "Blox Fruits".into(),
+                creator: "Gamer Robot Inc".into(),
+                playing: Some(412_500),
+                visits: None,
+                icon_url: Some("demo://game/2753915549".into()),
+                last_played_at: Some(now - chrono::Duration::minutes(12)),
+                pinned: true,
+            },
+            GameInfo {
+                place_id: 8737899170,
+                universe_id: Some(3317771874),
+                name: "Pet Simulator 99!".into(),
+                creator: "BIG Games Pets".into(),
+                playing: Some(94_200),
+                visits: None,
+                icon_url: Some("demo://game/8737899170".into()),
+                last_played_at: Some(now - chrono::Duration::minutes(10)),
+                pinned: true,
+            },
+        ];
+
+        let recent_games = vec![
+            GameInfo {
+                place_id: 6516141723,
+                universe_id: Some(2440500124),
+                name: "DOORS".into(),
+                creator: "LSPLASH".into(),
+                playing: Some(38_900),
+                visits: None,
+                icon_url: Some("demo://game/6516141723".into()),
+                last_played_at: Some(now - chrono::Duration::hours(3)),
+                pinned: false,
+            },
+            GameInfo {
+                place_id: 6872265039,
+                universe_id: Some(2619619496),
+                name: "BedWars".into(),
+                creator: "Easy.gg".into(),
+                playing: Some(27_100),
+                visits: None,
+                icon_url: Some("demo://game/6872265039".into()),
+                last_played_at: Some(now - chrono::Duration::hours(6)),
+                pinned: false,
+            },
+            GameInfo {
+                place_id: 920587237,
+                universe_id: Some(383310974),
+                name: "Adopt Me!".into(),
+                creator: "DreamCraft".into(),
+                playing: Some(118_400),
+                visits: None,
+                icon_url: Some("demo://game/920587237".into()),
+                last_played_at: Some(now - chrono::Duration::days(1)),
+                pinned: false,
+            },
+        ];
+
+        let cloned_bundles = vec![
+            ClonedBundleInfo {
+                account_id: "100001".into(),
+                bundle_path: PathBuf::from(
+                    "~/Library/Application Support/romac/instances/Roblox_100001.app",
+                ),
+                source_version: Some("7491426 (0.749.0)".into()),
+            },
+            ClonedBundleInfo {
+                account_id: "100002".into(),
+                bundle_path: PathBuf::from(
+                    "~/Library/Application Support/romac/instances/Roblox_100002.app",
+                ),
+                source_version: Some("7491426 (0.749.0)".into()),
+            },
+            ClonedBundleInfo {
+                account_id: "100003".into(),
+                bundle_path: PathBuf::from(
+                    "~/Library/Application Support/romac/instances/Roblox_100003.app",
+                ),
+                source_version: Some("7491426 (0.749.0)".into()),
+            },
+        ];
+
+        let mut textures = HashMap::new();
+        let avatar_specs: [(&str, [u8; 3], [u8; 3]); 5] = [
+            ("demo://avatar/100001", [56, 189, 248], [37, 99, 235]),
+            ("demo://avatar/100002", [52, 211, 153], [5, 150, 105]),
+            ("demo://avatar/100003", [167, 139, 250], [109, 40, 217]),
+            ("demo://avatar/100004", [251, 191, 36], [217, 119, 6]),
+            ("demo://avatar/100005", [248, 113, 113], [220, 38, 38]),
+        ];
+        for (url, c1, c2) in avatar_specs {
+            let img = make_demo_tile(56, c1, c2, true);
+            textures.insert(
+                url.to_string(),
+                cc.egui_ctx
+                    .load_texture(url, img, egui::TextureOptions::LINEAR),
+            );
+        }
+
+        let game_specs: [(&str, [u8; 3], [u8; 3]); 5] = [
+            ("demo://game/2753915549", [14, 165, 233], [30, 64, 175]),
+            ("demo://game/8737899170", [244, 114, 182], [147, 51, 234]),
+            ("demo://game/6516141723", [234, 88, 12], [124, 45, 18]),
+            ("demo://game/6872265039", [34, 197, 94], [21, 128, 61]),
+            ("demo://game/920587237", [250, 204, 21], [234, 88, 12]),
+        ];
+        for (url, c1, c2) in game_specs {
+            let img = make_demo_tile(88, c1, c2, false);
+            textures.insert(
+                url.to_string(),
+                cc.egui_ctx
+                    .load_texture(url, img, egui::TextureOptions::LINEAR),
+            );
+        }
+
+        let mut accounts_state = AccountsViewState::default();
+        accounts_state.selected_ids.insert("100001".into());
+        accounts_state.selected_ids.insert("100002".into());
+        accounts_state.selected_ids.insert("100003".into());
+
+        let mut launch_bar = LaunchBarState::default();
+        launch_bar.place_input = "2753915549".into();
+        launch_bar.resolved_place_label = Some((2753915549, "Blox Fruits".into()));
+
+        Self {
+            paths,
+            config,
+            theme,
+            vault_state: VaultUnlockState::Unlocked {
+                key: Zeroizing::new([0u8; 32]),
+                mode: VaultAuthMode::Keychain,
+                salt: None,
+            },
+            accounts,
+            presences,
+            running,
+            recent_games,
+            pinned_games,
+            cloned_bundles,
+            textures,
+            requested_images: HashSet::new(),
+            active_tab: cfg.tab,
+            accounts_state,
+            games_state: GamesViewState::default(),
+            launch_bar,
+            import_modal: ImportCookieModal::default(),
+            edit_modal: None,
+            delete_modal: None,
+            password_modal: PasswordSetupModal::default(),
+            status_text: "Ready · 2 active clones".to_string(),
+            last_toast: Some(ToastMessage {
+                text: "Launched 2/2 account(s) into Place 2753915549.".into(),
+                level: ToastLevel::Success,
+            }),
+            browser_login_busy: false,
+            cmd_tx,
+            evt_rx,
+            demo_capture: Some(DemoRuntimeState {
+                output_path: cfg.output_path,
+                frame_idx: 0,
+                saved: false,
+                _cmd_rx: cmd_rx,
+                _evt_tx: evt_tx,
+            }),
         }
     }
 
@@ -473,6 +836,59 @@ impl eframe::App for RamMacApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_worker_events(ctx);
         let t = self.theme;
+
+        #[cfg(feature = "demo-capture")]
+        if let Some(demo) = &mut self.demo_capture {
+            let captured = ctx.input(|i| {
+                i.events.iter().find_map(|ev| {
+                    if let egui::Event::Screenshot { image, .. } = ev {
+                        Some(image.clone())
+                    } else {
+                        None
+                    }
+                })
+            });
+            if let Some(img) = captured {
+                if !demo.saved {
+                    if let Some(parent) = demo.output_path.parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    let w = img.size[0] as u32;
+                    let h = img.size[1] as u32;
+                    if let Err(e) = image::save_buffer(
+                        &demo.output_path,
+                        img.as_raw(),
+                        w,
+                        h,
+                        image::ColorType::Rgba8,
+                    ) {
+                        eprintln!("Screenshot save failed: {e}");
+                    } else {
+                        println!("SAVED:{}", demo.output_path.display());
+                    }
+                    demo.saved = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            } else if !demo.saved {
+                if demo.frame_idx < 4 {
+                    demo.frame_idx += 1;
+                    ctx.request_repaint();
+                } else if demo.frame_idx == 4 {
+                    demo.frame_idx += 1;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                        egui::UserData::default(),
+                    ));
+                    ctx.request_repaint();
+                } else if demo.frame_idx < 60 {
+                    demo.frame_idx += 1;
+                    ctx.request_repaint();
+                } else {
+                    eprintln!("Timed out waiting for screenshot event");
+                    demo.saved = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
 
         // Locked / Fatal screens (centered vertically & horizontally)
         match &mut self.vault_state {
@@ -1159,5 +1575,56 @@ fn init_vault(paths: &AppPaths) -> (VaultUnlockState, Vec<Account>) {
             Err(e) => (VaultUnlockState::FatalError(e.to_string()), Vec::new()),
         },
         Err(e) => (VaultUnlockState::FatalError(e.to_string()), Vec::new()),
+    }
+}
+
+#[cfg(feature = "demo-capture")]
+fn make_demo_tile(size: usize, c1: [u8; 3], c2: [u8; 3], circular: bool) -> egui::ColorImage {
+    let mut pixels = vec![egui::Color32::TRANSPARENT; size * size];
+    let half = (size as f32) * 0.5;
+    let radius = half - 1.0;
+    for y in 0..size {
+        for x in 0..size {
+            let t = ((x + y) as f32) / ((size * 2) as f32);
+            let r = (c1[0] as f32 * (1.0 - t) + c2[0] as f32 * t) as u8;
+            let g = (c1[1] as f32 * (1.0 - t) + c2[1] as f32 * t) as u8;
+            let b = (c1[2] as f32 * (1.0 - t) + c2[2] as f32 * t) as u8;
+            let dx = x as f32 + 0.5 - half;
+            let dy = y as f32 + 0.5 - half;
+            let inside = if circular {
+                (dx * dx + dy * dy).sqrt() <= radius
+            } else {
+                let corner = 12.0;
+                let bx = (half - corner).max(1.0);
+                let ax = dx.abs();
+                let ay = dy.abs();
+                if ax <= bx || ay <= bx {
+                    true
+                } else {
+                    let cx = ax - bx;
+                    let cy = ay - bx;
+                    (cx * cx + cy * cy).sqrt() <= corner
+                }
+            };
+            if inside {
+                // Subtle inner diamond highlight
+                let inner_sq = dx.abs().max(dy.abs());
+                let ring = inner_sq > (size as f32 * 0.14) && inner_sq < (size as f32 * 0.25);
+                if ring {
+                    pixels[y * size + x] = egui::Color32::from_rgba_unmultiplied(
+                        r.saturating_add(36),
+                        g.saturating_add(36),
+                        b.saturating_add(36),
+                        255,
+                    );
+                } else {
+                    pixels[y * size + x] = egui::Color32::from_rgb(r, g, b);
+                }
+            }
+        }
+    }
+    egui::ColorImage {
+        size: [size, size],
+        pixels,
     }
 }

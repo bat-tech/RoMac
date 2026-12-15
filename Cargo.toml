@@ -8,6 +8,9 @@ description = "RoMac — Roblox Account Manager for macOS with per-account APFS 
 name = "romac"
 path = "src/main.rs"
 
+[features]
+demo-capture = []
+
 [dependencies]
 # GUI & WebView
 eframe = "0.31"

@@ -2,6 +2,20 @@
 
 A fast, pure-Rust macOS Roblox Account Manager built with `egui`/`eframe`, inspired by [ic3w0lf22's Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager/releases/tag/3.7.2) and built natively for Apple Silicon macOS multi-instancing.
 
+## Screenshots
+
+### Accounts & Multi-Instance Dashboard (Dark Appearance)
+![RoMac Accounts Dashboard (Dark)](assets/screenshots/accounts-dark.png)
+
+### Game Browser — Recent, Pinned & Search
+![RoMac Game Browser](assets/screenshots/games-dark.png)
+
+### Settings — Encrypted Vault & APFS Clones
+![RoMac Settings](assets/screenshots/settings-dark.png)
+
+### Native Light Appearance
+![RoMac Accounts Dashboard (Light)](assets/screenshots/accounts-light.png)
+
 ## Features
 
 - **Per-Account Cloned `Roblox.app` Multi-Instance:**
