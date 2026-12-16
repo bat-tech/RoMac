@@ -68,8 +68,16 @@ pub enum GamesUiAction {
     LaunchPlaceNow(u64),
     BrowseServers(u64),
     LoadServers { place_input: String, append: bool },
-    UseServer { place_id: u64, job_id: String },
-    JoinServer { place_id: u64, job_id: String },
+    UseServer {
+        place_id: u64,
+        job_id: String,
+        access_code: Option<String>,
+    },
+    JoinServer {
+        place_id: u64,
+        job_id: String,
+        access_code: Option<String>,
+    },
     CopyJobId(String),
     TogglePin(GameInfo),
     RemoveRecent(u64),
@@ -456,7 +464,7 @@ fn render_servers_sub_tab(
                             t,
                             state.servers_mode == ServerListMode::Public,
                             "Public",
-                            60.0,
+                            58.0,
                         )
                         .clicked()
                         {
@@ -473,6 +481,17 @@ fn render_servers_sub_tab(
                         {
                             state.servers_mode = ServerListMode::Friends;
                         }
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.servers_mode == ServerListMode::Private,
+                            "Private",
+                            60.0,
+                        )
+                        .clicked()
+                        {
+                            state.servers_mode = ServerListMode::Private;
+                        }
                     });
                 });
 
@@ -485,7 +504,7 @@ fn render_servers_sub_tab(
                     egui::ComboBox::from_id_salt("servers_sort_combo")
                         .selected_text(format!("Sort: {}", state.servers_sort.label()))
                         .height(28.0)
-                        .width(138.0)
+                        .width(130.0)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
                                 &mut state.servers_sort,
@@ -516,11 +535,11 @@ fn render_servers_sub_tab(
 
                     ui.add(styled_text_edit(
                         &mut state.servers_filter_query,
-                        140.0,
+                        120.0,
                         "Filter Job ID / friend...",
                     ));
                 }
-                ServerListMode::Friends => {
+                ServerListMode::Friends | ServerListMode::Private => {
                     if !accounts.is_empty() {
                         let prev_acct = state.servers_friend_account_id.clone();
                         let selected_name = accounts
@@ -529,7 +548,7 @@ fn render_servers_sub_tab(
                             .map(|a| a.username.as_str())
                             .unwrap_or("Account...");
                         egui::ComboBox::from_id_salt("servers_friend_acct_combo")
-                            .selected_text(format!("Friends: {selected_name}"))
+                            .selected_text(format!("Account: {selected_name}"))
                             .height(28.0)
                             .width(150.0)
                             .show_ui(ui, |ui| {
@@ -551,8 +570,8 @@ fn render_servers_sub_tab(
 
                     ui.add(styled_text_edit(
                         &mut state.servers_filter_query,
-                        160.0,
-                        "Filter friend / Job ID...",
+                        145.0,
+                        "Filter name, owner, or ID...",
                     ));
                 }
             }
@@ -646,6 +665,15 @@ fn render_servers_sub_tab(
                 || s.friends
                     .iter()
                     .any(|f| f.to_ascii_lowercase().contains(&filter))
+                || s.name
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().contains(&filter))
+                || s.owner
+                    .as_deref()
+                    .is_some_and(|o| o.to_ascii_lowercase().contains(&filter))
+                || s.access_code
+                    .as_deref()
+                    .is_some_and(|ac| ac.to_ascii_lowercase().contains(&filter))
         })
         .collect();
 
@@ -653,7 +681,7 @@ fn render_servers_sub_tab(
         render_centered_empty_games(
             ui,
             t,
-            "Browse Public & Friend Servers",
+            "Browse Public, Friend & Private Servers",
             "Paste a Place ID or Roblox game link above (including sub-places like Pro Trading Plaza) to list active servers.",
         );
         return action;
@@ -669,13 +697,19 @@ fn render_servers_sub_tab(
                 "No Friends in This Place",
                 "None of this account's online friends are currently in this place (or their join privacy hides their server).",
             ),
+            ServerListMode::Private => (
+                "No Private Servers Found",
+                "This account does not own or have access to any private servers for this place.",
+            ),
         };
         render_centered_empty_games(ui, t, empty_title, empty_sub);
         return action;
     }
 
     let place_id = state.servers_place_id.unwrap_or(0);
-    let row_height = if filtered.iter().any(|s| !s.friends.is_empty()) {
+    let row_height = if state.servers_mode == ServerListMode::Private
+        || filtered.iter().any(|s| !s.friends.is_empty())
+    {
         44.0
     } else {
         40.0
@@ -768,7 +802,58 @@ fn render_servers_sub_tab(
                 });
 
                 row.col(|ui| {
-                    if srv.friends.is_empty() {
+                    if let Some(ac) = &srv.access_code {
+                        let srv_title = srv
+                            .name
+                            .as_deref()
+                            .filter(|n| !n.is_empty())
+                            .unwrap_or("Private Server");
+                        let sub_text = if !srv.id.is_empty() {
+                            srv.id.clone()
+                        } else {
+                            format!("VIP · {ac}")
+                        };
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 34.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(srv_title).strong());
+                                    if let Some(owner) = &srv.owner {
+                                        ui.label(
+                                            RichText::new(format!("by {owner}"))
+                                                .small()
+                                                .color(t.text_secondary),
+                                        );
+                                    }
+                                    if !srv.friends.is_empty() {
+                                        let shown: Vec<&str> =
+                                            srv.friends.iter().take(2).map(|s| s.as_str()).collect();
+                                        let extra = srv.friends.len().saturating_sub(2);
+                                        let badge = if extra > 0 {
+                                            format!("{} +{extra}", shown.join(", "))
+                                        } else {
+                                            shown.join(", ")
+                                        };
+                                        status_pill(
+                                            ui,
+                                            &badge,
+                                            t.accent,
+                                            t.accent.gamma_multiply(0.14),
+                                        )
+                                        .on_hover_text(srv.friends.join(", "));
+                                    }
+                                });
+                                ui.label(
+                                    RichText::new(sub_text)
+                                        .monospace()
+                                        .small()
+                                        .color(t.text_muted),
+                                );
+                            },
+                        );
+                    } else if srv.friends.is_empty() {
                         ui.label(RichText::new(&srv.id).monospace().small());
                     } else {
                         let shown: Vec<&str> = srv.friends.iter().take(3).map(|s| s.as_str()).collect();
@@ -803,21 +888,31 @@ fn render_servers_sub_tab(
                 });
 
                 row.col(|ui| {
+                    let can_target = place_id > 0 && (!srv.id.is_empty() || srv.access_code.is_some());
+                    let copy_value = match &srv.access_code {
+                        Some(ac) if place_id > 0 => {
+                            format!("https://www.roblox.com/games/{place_id}?accessCode={ac}")
+                        }
+                        Some(ac) => ac.clone(),
+                        None => srv.id.clone(),
+                    };
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, t, "Join", place_id > 0).clicked() {
+                        if primary_button(ui, t, "Join", can_target).clicked() {
                             action = GamesUiAction::JoinServer {
                                 place_id,
                                 job_id: srv.id.clone(),
+                                access_code: srv.access_code.clone(),
                             };
                         }
-                        if secondary_button(ui, t, "Use", place_id > 0).clicked() {
+                        if secondary_button(ui, t, "Use", can_target).clicked() {
                             action = GamesUiAction::UseServer {
                                 place_id,
                                 job_id: srv.id.clone(),
+                                access_code: srv.access_code.clone(),
                             };
                         }
-                        if secondary_button(ui, t, "Copy", true).clicked() {
-                            action = GamesUiAction::CopyJobId(srv.id.clone());
+                        if secondary_button(ui, t, "Copy", !copy_value.is_empty()).clicked() {
+                            action = GamesUiAction::CopyJobId(copy_value);
                         }
                     });
                 });

@@ -213,6 +213,7 @@ pub enum ServerListMode {
     #[default]
     Public,
     Friends,
+    Private,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -246,6 +247,18 @@ pub struct PublicServerInfo {
     pub fps: Option<f64>,
     pub ping: Option<u32>,
     pub friends: Vec<String>,
+    pub name: Option<String>,
+    pub owner: Option<String>,
+    pub access_code: Option<String>,
+}
+
+impl PublicServerInfo {
+    pub fn unique_key(&self) -> &str {
+        self.access_code
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.id)
+    }
 }
 
 #[derive(Debug, Clone)]

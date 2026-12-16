@@ -796,10 +796,10 @@ impl RamMacApp {
                                     .games_state
                                     .servers_list
                                     .iter()
-                                    .map(|s| s.id.clone())
+                                    .map(|s| s.unique_key().to_string())
                                     .collect();
                                 for srv in page.servers {
-                                    if !existing.contains(&srv.id) {
+                                    if !existing.contains(srv.unique_key()) {
                                         self.games_state.servers_list.push(srv);
                                     }
                                 }
@@ -1484,39 +1484,69 @@ impl eframe::App for RamMacApp {
                             } => {
                                 self.request_public_servers(&place_input, append);
                             }
-                            GamesUiAction::UseServer { place_id, job_id } => {
+                            GamesUiAction::UseServer {
+                                place_id,
+                                job_id,
+                                access_code,
+                            } => {
                                 self.launch_bar.mode =
                                     crate::app_state::LaunchBarMode::PlaceOrLink;
-                                self.launch_bar.place_input = place_id.to_string();
-                                self.launch_bar.job_id_input = job_id;
+                                let (place_val, job_val, msg) = match access_code {
+                                    Some(ac) => (
+                                        format!(
+                                            "https://www.roblox.com/games/{place_id}?accessCode={ac}"
+                                        ),
+                                        String::new(),
+                                        "Filled private server into launch bar.",
+                                    ),
+                                    None => (
+                                        place_id.to_string(),
+                                        job_id,
+                                        "Filled server Job ID into launch bar.",
+                                    ),
+                                };
+                                self.launch_bar.place_input = place_val;
+                                self.launch_bar.job_id_input = job_val;
                                 let _ = self
                                     .cmd_tx
                                     .send(UiCommand::FetchGameMetadata { place_id });
                                 self.active_tab = MainTab::Accounts;
-                                self.push_toast(
-                                    "Filled server Job ID into launch bar.",
-                                    ToastLevel::Info,
-                                );
+                                self.push_toast(msg, ToastLevel::Info);
                             }
-                            GamesUiAction::JoinServer { place_id, job_id } => {
+                            GamesUiAction::JoinServer {
+                                place_id,
+                                job_id,
+                                access_code,
+                            } => {
                                 self.launch_bar.mode =
                                     crate::app_state::LaunchBarMode::PlaceOrLink;
-                                self.launch_bar.place_input = place_id.to_string();
-                                self.launch_bar.job_id_input = job_id;
+                                let (place_val, job_val, empty_msg) = match access_code {
+                                    Some(ac) => (
+                                        format!(
+                                            "https://www.roblox.com/games/{place_id}?accessCode={ac}"
+                                        ),
+                                        String::new(),
+                                        "Private server filled — select account(s) and click Launch Selected.",
+                                    ),
+                                    None => (
+                                        place_id.to_string(),
+                                        job_id,
+                                        "Server Job ID filled — select account(s) and click Launch Selected.",
+                                    ),
+                                };
+                                self.launch_bar.place_input = place_val;
+                                self.launch_bar.job_id_input = job_val;
                                 let selected = self.selected_accounts();
                                 if selected.is_empty() {
                                     self.active_tab = MainTab::Accounts;
-                                    self.push_toast(
-                                        "Server Job ID filled — select account(s) and click Launch Selected.",
-                                        ToastLevel::Info,
-                                    );
+                                    self.push_toast(empty_msg, ToastLevel::Info);
                                 } else {
                                     self.trigger_launch_accounts(selected);
                                 }
                             }
-                            GamesUiAction::CopyJobId(job_id) => {
-                                ctx.copy_text(job_id);
-                                self.push_toast("Copied server Job ID.", ToastLevel::Info);
+                            GamesUiAction::CopyJobId(val) => {
+                                ctx.copy_text(val);
+                                self.push_toast("Copied server link / ID.", ToastLevel::Info);
                             }
                             GamesUiAction::TogglePin(mut game) => {
                                 if let Some(pos) = self

@@ -272,10 +272,13 @@ pub fn render_accounts_tab(
 
     let mut toggle_relaunch_id: Option<(String, bool)> = None;
 
-    TableBuilder::new(ui)
-        .striped(true)
-        .resizable(false)
-        .cell_layout(Layout::left_to_right(Align::Center))
+    ui.scope(|ui| {
+        ui.visuals_mut().selection.bg_fill = t.accent.gamma_multiply(0.16);
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(false)
+            .sense(egui::Sense::click())
+            .cell_layout(Layout::left_to_right(Align::Center))
         .column(Column::exact(40.0)) // Checkbox
         .column(Column::remainder().at_least(210.0)) // Account
         .column(Column::exact(110.0)) // Group
@@ -334,17 +337,24 @@ pub fn render_accounts_tab(
                 let acct = &filtered[row.index()];
                 let presence = presences.get(&acct.id);
                 let running_inst = running.get(&sanitize_id(&acct.id));
+                let was_selected = state.selected_ids.contains(&acct.id);
+                row.set_selected(was_selected);
+                let mut cell_handled_click = false;
 
                 // 1. Centered Checkbox
                 row.col(|ui| {
                     ui.centered_and_justified(|ui| {
-                        let mut is_sel = state.selected_ids.contains(&acct.id);
-                        if ui.checkbox(&mut is_sel, "").changed() {
+                        let mut is_sel = was_selected;
+                        let cb = ui.checkbox(&mut is_sel, "");
+                        if cb.changed() {
                             if is_sel {
                                 state.selected_ids.insert(acct.id.clone());
                             } else {
                                 state.selected_ids.remove(&acct.id);
                             }
+                        }
+                        if cb.clicked() || cb.changed() {
+                            cell_handled_click = true;
                         }
                     });
                 });
@@ -482,8 +492,12 @@ pub fn render_accounts_tab(
                 row.col(|ui| {
                     ui.centered_and_justified(|ui| {
                         let mut auto_rl = acct.auto_relaunch;
-                        if ui.checkbox(&mut auto_rl, "").changed() {
+                        let rl_cb = ui.checkbox(&mut auto_rl, "");
+                        if rl_cb.changed() {
                             toggle_relaunch_id = Some((acct.id.clone(), auto_rl));
+                        }
+                        if rl_cb.clicked() || rl_cb.changed() {
+                            cell_handled_click = true;
                         }
                     });
                 });
@@ -492,23 +506,36 @@ pub fn render_accounts_tab(
                 row.col(|ui| {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if secondary_button(ui, t, "Del", true).clicked() {
+                            cell_handled_click = true;
                             action = AccountsUiAction::OpenDelete(acct.id.clone());
                         }
                         if secondary_button(ui, t, "Edit", true).clicked() {
+                            cell_handled_click = true;
                             action = AccountsUiAction::OpenEdit(acct.id.clone());
                         }
                         if running_inst.is_some()
                             && danger_button(ui, t, "Kill", true).clicked()
                         {
+                            cell_handled_click = true;
                             action = AccountsUiAction::KillSelected(vec![acct.id.clone()]);
                         }
                         if primary_button(ui, t, "Launch", true).clicked() {
+                            cell_handled_click = true;
                             action = AccountsUiAction::LaunchSingle(acct.clone());
                         }
                     });
                 });
+
+                if !cell_handled_click && row.response().clicked() {
+                    if was_selected {
+                        state.selected_ids.remove(&acct.id);
+                    } else {
+                        state.selected_ids.insert(acct.id.clone());
+                    }
+                }
             });
         });
+    });
 
     if let Some((aid, val)) = toggle_relaunch_id {
         if let Some(acct) = accounts.iter_mut().find(|a| a.id == aid) {

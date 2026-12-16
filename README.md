@@ -91,7 +91,7 @@ cargo run --release
 chmod +x scripts/bundle_app.sh scripts/build_dmg.sh
 ./scripts/bundle_app.sh
 
-# Build RoMac.app + RoMac-0.1.2-arm64.dmg
+# Build RoMac.app + RoMac-0.1.3-arm64.dmg
 ./scripts/build_dmg.sh
 ```
 

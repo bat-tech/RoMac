@@ -676,17 +676,20 @@ impl RobloxClient {
         cookie: Option<&str>,
         user_id: Option<u64>,
     ) -> Result<PublicServersPage> {
-        let server_kind = match mode {
-            ServerListMode::Public => "Public",
-            ServerListMode::Friends => "Friend",
+        let mut url = match mode {
+            ServerListMode::Public => format!(
+                "https://games.roblox.com/v1/games/{place_id}/servers/Public?sortOrder={}&excludeFullGames={exclude_full}&limit=100",
+                sort_order.api_value()
+            ),
+            ServerListMode::Friends => format!(
+                "https://games.roblox.com/v1/games/{place_id}/servers/Friend?sortOrder={}&limit=100",
+                sort_order.api_value()
+            ),
+            ServerListMode::Private => format!(
+                "https://games.roblox.com/v1/games/{place_id}/private-servers?limit=100&sortOrder={}",
+                sort_order.api_value()
+            ),
         };
-        let mut url = format!(
-            "https://games.roblox.com/v1/games/{place_id}/servers/{server_kind}?sortOrder={}&limit=100",
-            sort_order.api_value()
-        );
-        if mode == ServerListMode::Public {
-            url.push_str(&format!("&excludeFullGames={exclude_full}"));
-        }
         if let Some(c) = cursor.map(str::trim).filter(|c| !c.is_empty()) {
             if c.chars().any(|ch| ch.is_control()) {
                 bail!("Invalid server pagination cursor");
@@ -698,6 +701,9 @@ impl RobloxClient {
         let cookie_str = cookie.map(str::trim).filter(|c| !c.is_empty());
         if mode == ServerListMode::Friends && cookie_str.is_none() {
             bail!("Add a valid Roblox account first to view servers with friends.");
+        }
+        if mode == ServerListMode::Private && cookie_str.is_none() {
+            bail!("Add a valid Roblox account first to view private servers.");
         }
         let cookie_hv = match cookie_str {
             Some(c) => Some(validate_cookie_header(c)?),
@@ -808,6 +814,32 @@ impl RobloxClient {
                 page.friend_map = friend_map;
                 Ok(page)
             }
+            ServerListMode::Private => {
+                let resp = send_req(cookie_hv.as_ref()).await?;
+                let status = resp.status();
+                if status == StatusCode::UNAUTHORIZED {
+                    bail!("Account cookie expired or unauthorized. Re-validate or refresh cookie.");
+                }
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    bail!(
+                        "Roblox rate-limited server list requests. Wait a few seconds and try again."
+                    );
+                }
+                if !status.is_success() {
+                    let txt = sanitize_error_snippet(&resp.text().await.unwrap_or_default());
+                    bail!("Failed to load private servers for place {place_id} (HTTP {status}): {txt}");
+                }
+                let json: serde_json::Value = resp
+                    .json()
+                    .await
+                    .context("Invalid private server list JSON")?;
+                let mut page = parse_private_servers_json(place_id, json)?;
+                if exclude_full {
+                    page.servers
+                        .retain(|s| !(s.max_players > 0 && s.playing >= s.max_players));
+                }
+                Ok(page)
+            }
         }
     }
 
@@ -860,6 +892,27 @@ fn is_valid_job_id(job_id: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
+#[derive(Deserialize)]
+struct ServerPlayerEntry {
+    #[serde(default, alias = "username")]
+    name: String,
+    #[serde(default, rename = "displayName")]
+    display_name: String,
+}
+
+fn extract_player_names(players: Vec<ServerPlayerEntry>) -> Vec<String> {
+    let mut names = Vec::new();
+    for p in players {
+        let label = if !p.name.trim().is_empty() {
+            &p.name
+        } else {
+            &p.display_name
+        };
+        push_unique_friend(&mut names, label);
+    }
+    names
+}
+
 fn parse_public_servers_json(place_id: u64, raw: serde_json::Value) -> Result<PublicServersPage> {
     #[derive(Deserialize)]
     struct ServersResp {
@@ -867,13 +920,6 @@ fn parse_public_servers_json(place_id: u64, raw: serde_json::Value) -> Result<Pu
         next_page_cursor: Option<String>,
         #[serde(default)]
         data: Vec<ServerEntry>,
-    }
-    #[derive(Deserialize)]
-    struct ServerPlayerEntry {
-        #[serde(default, alias = "username")]
-        name: String,
-        #[serde(default, rename = "displayName")]
-        display_name: String,
     }
     #[derive(Deserialize)]
     struct ServerEntry {
@@ -895,29 +941,113 @@ fn parse_public_servers_json(place_id: u64, raw: serde_json::Value) -> Result<Pu
         .data
         .into_iter()
         .filter(|s| is_valid_job_id(&s.id))
-        .map(|s| {
-            let mut friends = Vec::new();
-            for p in s.players {
-                let label = if !p.name.trim().is_empty() {
-                    &p.name
-                } else {
-                    &p.display_name
-                };
-                push_unique_friend(&mut friends, label);
-            }
-            PublicServerInfo {
-                id: s.id,
-                playing: s.playing,
-                max_players: s.max_players,
-                fps: s.fps.filter(|v| v.is_finite() && *v >= 0.0),
-                ping: s
-                    .ping
-                    .filter(|v| v.is_finite() && *v >= 0.0)
-                    .map(|v| v.round() as u32),
-                friends,
-            }
+        .map(|s| PublicServerInfo {
+            id: s.id,
+            playing: s.playing,
+            max_players: s.max_players,
+            fps: s.fps.filter(|v| v.is_finite() && *v >= 0.0),
+            ping: s
+                .ping
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.round() as u32),
+            friends: extract_player_names(s.players),
+            name: None,
+            owner: None,
+            access_code: None,
         })
         .collect();
+
+    Ok(PublicServersPage {
+        place_id,
+        servers,
+        next_page_cursor: parsed.next_page_cursor.filter(|c| !c.trim().is_empty()),
+        friend_map: HashMap::new(),
+    })
+}
+
+fn parse_private_servers_json(place_id: u64, raw: serde_json::Value) -> Result<PublicServersPage> {
+    #[derive(Deserialize)]
+    struct PrivateServersResp {
+        #[serde(default, rename = "nextPageCursor")]
+        next_page_cursor: Option<String>,
+        #[serde(default)]
+        data: Vec<PrivateServerEntry>,
+    }
+    #[derive(Deserialize)]
+    struct PrivateServerEntry {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default, rename = "accessCode")]
+        access_code: Option<String>,
+        #[serde(default)]
+        playing: u32,
+        #[serde(default, rename = "maxPlayers")]
+        max_players: u32,
+        #[serde(default)]
+        fps: Option<f64>,
+        #[serde(default)]
+        ping: Option<f64>,
+        #[serde(default)]
+        owner: Option<ServerPlayerEntry>,
+        #[serde(default)]
+        players: Vec<ServerPlayerEntry>,
+    }
+
+    let parsed: PrivateServersResp =
+        serde_json::from_value(raw).context("Unexpected private server list JSON")?;
+
+    let mut servers = Vec::new();
+    for entry in parsed.data {
+        let valid_id = entry
+            .id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| is_valid_job_id(id))
+            .map(|id| id.to_string());
+        let valid_access_code = entry
+            .access_code
+            .as_deref()
+            .map(str::trim)
+            .filter(|ac| is_valid_job_id(ac))
+            .map(|ac| ac.to_string());
+
+        if valid_id.is_none() && valid_access_code.is_none() {
+            continue;
+        }
+
+        let name = entry
+            .name
+            .as_deref()
+            .map(clean_friend_label)
+            .filter(|n| !n.is_empty());
+        let owner = entry
+            .owner
+            .map(|o| {
+                if !o.name.trim().is_empty() {
+                    clean_friend_label(&o.name)
+                } else {
+                    clean_friend_label(&o.display_name)
+                }
+            })
+            .filter(|o| !o.is_empty());
+
+        servers.push(PublicServerInfo {
+            id: valid_id.unwrap_or_default(),
+            playing: entry.playing,
+            max_players: entry.max_players,
+            fps: entry.fps.filter(|v| v.is_finite() && *v >= 0.0),
+            ping: entry
+                .ping
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| v.round() as u32),
+            friends: extract_player_names(entry.players),
+            name,
+            owner,
+            access_code: valid_access_code,
+        });
+    }
 
     Ok(PublicServersPage {
         place_id,
@@ -1016,6 +1146,9 @@ pub fn merge_friend_names(
                 fps: None,
                 ping: None,
                 friends: names.clone(),
+                name: None,
+                owner: None,
+                access_code: None,
             });
         }
     }
@@ -1150,6 +1283,9 @@ mod tests {
             fps: Some(60.0),
             ping: Some(40),
             friends: vec!["friendalpha".into()],
+            name: None,
+            owner: None,
+            access_code: None,
         }];
 
         // Public mode: merges without adding missing entries
@@ -1165,5 +1301,69 @@ mod tests {
         assert_eq!(servers.len(), 2);
         assert_eq!(servers[1].id, "job-only-in-presence");
         assert_eq!(servers[1].friends, vec!["FriendGamma".to_string()]);
+    }
+
+    #[test]
+    fn parse_private_servers_json_handles_idle_and_active_vip_servers() {
+        let payload = serde_json::json!({
+            "nextPageCursor": "vip-next-1",
+            "data": [
+                {
+                    "id": null,
+                    "name": "My Idle VIP",
+                    "accessCode": "ac-idle-111",
+                    "playing": 0,
+                    "maxPlayers": 12,
+                    "owner": {
+                        "id": 42,
+                        "name": "OwnerOne",
+                        "displayName": "Owner"
+                    },
+                    "players": []
+                },
+                {
+                    "id": "job-vip-active",
+                    "name": "Active Squad",
+                    "accessCode": "ac-active-222",
+                    "playing": 2,
+                    "maxPlayers": 10,
+                    "fps": 60.0,
+                    "ping": 38.2,
+                    "owner": {
+                        "id": 99,
+                        "name": "OwnerTwo"
+                    },
+                    "players": [
+                        { "name": "FriendAlpha", "displayName": "Alpha" },
+                        { "name": "FriendBeta", "displayName": "Beta" }
+                    ]
+                },
+                {
+                    "id": null,
+                    "name": "Invalid Entry",
+                    "accessCode": "bad+code&1",
+                    "playing": 0,
+                    "maxPlayers": 10
+                }
+            ]
+        });
+
+        let page = parse_private_servers_json(15588442388, payload).unwrap();
+        assert_eq!(page.next_page_cursor.as_deref(), Some("vip-next-1"));
+        assert_eq!(page.servers.len(), 2);
+
+        assert_eq!(page.servers[0].id, "");
+        assert_eq!(page.servers[0].name.as_deref(), Some("My Idle VIP"));
+        assert_eq!(page.servers[0].owner.as_deref(), Some("OwnerOne"));
+        assert_eq!(page.servers[0].access_code.as_deref(), Some("ac-idle-111"));
+        assert_eq!(page.servers[0].unique_key(), "ac-idle-111");
+
+        assert_eq!(page.servers[1].id, "job-vip-active");
+        assert_eq!(page.servers[1].playing, 2);
+        assert_eq!(page.servers[1].ping, Some(38));
+        assert_eq!(
+            page.servers[1].friends,
+            vec!["FriendAlpha".to_string(), "FriendBeta".to_string()]
+        );
     }
 }
