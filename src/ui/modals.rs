@@ -1,6 +1,8 @@
 use crate::ui::theme::{
-    centered_overlay_backdrop, danger_button, primary_button, secondary_button, ThemeColors,
+    centered_overlay_backdrop, danger_button, primary_button, secondary_button, status_pill,
+    ThemeColors,
 };
+use crate::updater::{ReleaseUpdateInfo, CURRENT_VERSION};
 use egui::{Align2, Context, CornerRadius, Frame, Margin, RichText, Stroke};
 use zeroize::Zeroize;
 
@@ -57,6 +59,8 @@ pub enum ModalAction {
         delete_clone: bool,
     },
     EnablePasswordMode(String),
+    OpenUpdateDownload(String),
+    SkipUpdateVersion(String),
 }
 
 fn modal_frame(t: &ThemeColors) -> Frame {
@@ -74,13 +78,15 @@ pub fn render_modals(
     edit_modal: &mut Option<EditAccountModal>,
     delete_modal: &mut Option<ConfirmDeleteModal>,
     password_modal: &mut PasswordSetupModal,
+    update_modal: &mut Option<ReleaseUpdateInfo>,
 ) -> ModalAction {
     let mut action = ModalAction::None;
 
     let any_open = import_modal.open
         || edit_modal.is_some()
         || delete_modal.is_some()
-        || password_modal.open;
+        || password_modal.open
+        || update_modal.is_some();
     if any_open {
         centered_overlay_backdrop(ctx);
     }
@@ -359,6 +365,81 @@ pub fn render_modals(
             password_modal.confirm_password.zeroize();
             password_modal.error = None;
             password_modal.open = false;
+        }
+    }
+
+    if let Some(info) = update_modal {
+        let mut keep_open = true;
+        let mut close_now = false;
+        egui::Window::new("Update Available")
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(egui::vec2(440.0, 0.0))
+            .frame(modal_frame(t))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("RoMac {}", info.tag_name)).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        status_pill(
+                            ui,
+                            &format!("Installed v{CURRENT_VERSION}"),
+                            t.text_secondary,
+                            t.chrome,
+                        );
+                    });
+                });
+
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "RoMac does not auto-update. Download the latest DMG from GitHub and drag RoMac.app into Applications — your saved accounts and encrypted vault are preserved.",
+                    )
+                    .small()
+                    .color(t.text_secondary),
+                );
+
+                if !info.notes.is_empty() {
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(t.input)
+                        .stroke(Stroke::new(1.0_f32, t.border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(140.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(&info.notes)
+                                            .small()
+                                            .color(t.text_secondary),
+                                    );
+                                });
+                        });
+                }
+
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if secondary_button(ui, t, "Skip This Version", true).clicked() {
+                        action = ModalAction::SkipUpdateVersion(info.tag_name.clone());
+                        close_now = true;
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if primary_button(ui, t, "Download on GitHub", true).clicked() {
+                            action = ModalAction::OpenUpdateDownload(info.html_url.clone());
+                            close_now = true;
+                        }
+                        if secondary_button(ui, t, "Later", true).clicked() {
+                            close_now = true;
+                        }
+                    });
+                });
+            });
+        if !keep_open || close_now {
+            *update_modal = None;
         }
     }
 

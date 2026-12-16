@@ -127,7 +127,10 @@ fn validate_job_id(job_id: &str) -> Result<String> {
 pub fn parse_launch_input(input: &str, job_id_override: &str) -> Result<ParsedInput> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        bail!("Enter a Place ID, Roblox game URL, or Private Server / Share link");
+        if !job_id_override.trim().is_empty() {
+            bail!("Enter a Place ID or game URL when specifying a Job ID");
+        }
+        return Ok(ParsedInput::Ready(LaunchTarget::HomeApp));
     }
 
     let job_override = if job_id_override.trim().is_empty() {
@@ -247,7 +250,14 @@ pub fn build_roblox_player_url(target: &LaunchTarget, ticket: &str) -> Result<St
     let btid: u64 = rng.gen_range(100_000_000_000..999_999_999_999);
     let launch_time_ms = Utc::now().timestamp_millis();
 
+    if matches!(target, LaunchTarget::HomeApp) {
+        return Ok(format!(
+            "roblox-player:1+launchmode:app+gameinfo:{ticket}+launchtime:{launch_time_ms}+browsertrackerid:{btid}+robloxLocale:en_us+gameLocale:en_us+channel:"
+        ));
+    }
+
     let place_launcher_url = match target {
+        LaunchTarget::HomeApp => unreachable!(),
         LaunchTarget::Place { place_id } => format!(
             "https://assetgame.roblox.com/game/PlaceLauncher.ashx?request=RequestGame&browserTrackerId={btid}&placeId={place_id}&isPlayTogetherGame=false"
         ),
@@ -505,6 +515,105 @@ pub fn ensure_account_bundle(
     fs::write(&id_marker_path, sanitized_aid.as_bytes())?;
 
     Ok(dest_app)
+}
+
+pub fn launch_base_roblox_app(source_roblox_app: &Path) -> Result<()> {
+    if !source_roblox_app.exists() {
+        bail!(
+            "Source Roblox.app not found at {}. Please set the correct path in Settings.",
+            source_roblox_app.display()
+        );
+    }
+    verify_source_roblox_bundle(source_roblox_app)?;
+
+    let out = Command::new("/usr/bin/open")
+        .arg("-a")
+        .arg(source_roblox_app)
+        .output()
+        .context("Failed to invoke /usr/bin/open")?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "Failed to open {} via open -a: {stderr}",
+            source_roblox_app.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn verify_roblox_installer_bundle(source_roblox_app: &Path) -> Result<PathBuf> {
+    if !source_roblox_app.exists() {
+        bail!(
+            "Source Roblox.app not found at {}. Please set the correct path in Settings.",
+            source_roblox_app.display()
+        );
+    }
+    verify_source_roblox_bundle(source_roblox_app)?;
+
+    let installer_app = source_roblox_app
+        .join("Contents")
+        .join("MacOS")
+        .join("RobloxPlayerInstaller.app");
+    if !installer_app.exists() {
+        bail!(
+            "RobloxPlayerInstaller.app not found inside {}",
+            source_roblox_app.display()
+        );
+    }
+
+    let plist_path = installer_app.join("Contents").join("Info.plist");
+    let value = Value::from_file(&plist_path)
+        .with_context(|| format!("Failed to read Info.plist at {}", plist_path.display()))?;
+    let dict = value
+        .as_dictionary()
+        .ok_or_else(|| anyhow!("Installer Info.plist root is not a dictionary"))?;
+
+    let bundle_id = dict
+        .get("CFBundleIdentifier")
+        .and_then(|v| v.as_string())
+        .unwrap_or("");
+    if bundle_id != "com.roblox.RobloxPlayerInstaller" {
+        bail!(
+            "Installer CFBundleIdentifier is '{bundle_id}', expected 'com.roblox.RobloxPlayerInstaller'"
+        );
+    }
+
+    let installer_bin = installer_app
+        .join("Contents")
+        .join("MacOS")
+        .join("RobloxPlayerInstaller");
+    let meta = fs::symlink_metadata(&installer_bin).with_context(|| {
+        format!(
+            "Missing RobloxPlayerInstaller executable at {}",
+            installer_bin.display()
+        )
+    })?;
+    if !meta.is_file() {
+        bail!("RobloxPlayerInstaller inside bundle is not a regular file");
+    }
+
+    Ok(installer_app)
+}
+
+pub fn run_roblox_updater(source_roblox_app: &Path) -> Result<()> {
+    let installer_app = verify_roblox_installer_bundle(source_roblox_app)?;
+
+    let out = Command::new("/usr/bin/open")
+        .arg("-W")
+        .arg("-a")
+        .arg(&installer_app)
+        .output()
+        .context("Failed to invoke /usr/bin/open for RobloxPlayerInstaller.app")?;
+
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!(
+            "Roblox updater failed ({}): {stderr}",
+            installer_app.display()
+        );
+    }
+    Ok(())
 }
 
 pub fn launch_cloned_instance(clone_app: &Path, launch_url: &str) -> Result<()> {
@@ -895,6 +1004,74 @@ mod tests {
         fs::write(contents_dir.join(ACCOUNT_ID_MARKER_FILE), "123").unwrap();
         assert!(!clone_bundle_needs_rebuild("7491426 (0.749.0)", &clone_root, "Roblox (my_alt)", "123"));
         assert!(clone_bundle_needs_rebuild("7500000 (0.750.0)", &clone_root, "Roblox (my_alt)", "123"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn empty_launch_input_returns_home_app_or_rejects_orphan_job() {
+        let parsed = parse_launch_input("", "").unwrap();
+        assert_eq!(parsed, ParsedInput::Ready(LaunchTarget::HomeApp));
+
+        let parsed_ws = parse_launch_input("   ", "  ").unwrap();
+        assert_eq!(parsed_ws, ParsedInput::Ready(LaunchTarget::HomeApp));
+
+        assert!(parse_launch_input("", "job-123").is_err());
+
+        let home_url = build_roblox_player_url(&LaunchTarget::HomeApp, "TICKET0").unwrap();
+        assert!(home_url.starts_with("roblox-player:1+launchmode:app+gameinfo:TICKET0+"));
+        assert!(!home_url.contains("placelauncherurl"));
+    }
+
+    #[test]
+    fn verify_roblox_installer_bundle_checks_bundle_and_identifier() {
+        let tmp = std::env::temp_dir().join(format!("ram_mac_installer_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let app_dir = tmp.join("Roblox.app");
+        let app_macos = app_dir.join("Contents").join("MacOS");
+        let installer_app = app_macos.join("RobloxPlayerInstaller.app");
+        let installer_macos = installer_app.join("Contents").join("MacOS");
+        fs::create_dir_all(&installer_macos).unwrap();
+        fs::write(app_macos.join("RobloxPlayer"), b"player").unwrap();
+
+        let mut app_plist = plist::Dictionary::new();
+        app_plist.insert(
+            "CFBundleIdentifier".into(),
+            Value::String("com.roblox.RobloxPlayer".into()),
+        );
+        Value::Dictionary(app_plist)
+            .to_file_xml(app_dir.join("Contents").join("Info.plist"))
+            .unwrap();
+
+        // Missing installer binary & plist -> err
+        assert!(verify_roblox_installer_bundle(&app_dir).is_err());
+
+        // Valid installer plist & binary -> ok
+        fs::write(installer_macos.join("RobloxPlayerInstaller"), b"installer").unwrap();
+        let mut inst_plist = plist::Dictionary::new();
+        inst_plist.insert(
+            "CFBundleIdentifier".into(),
+            Value::String("com.roblox.RobloxPlayerInstaller".into()),
+        );
+        Value::Dictionary(inst_plist)
+            .to_file_xml(installer_app.join("Contents").join("Info.plist"))
+            .unwrap();
+        assert_eq!(
+            verify_roblox_installer_bundle(&app_dir).unwrap(),
+            installer_app
+        );
+
+        // Wrong installer bundle ID -> err
+        let mut bad_plist = plist::Dictionary::new();
+        bad_plist.insert(
+            "CFBundleIdentifier".into(),
+            Value::String("com.evil.Installer".into()),
+        );
+        Value::Dictionary(bad_plist)
+            .to_file_xml(installer_app.join("Contents").join("Info.plist"))
+            .unwrap();
+        assert!(verify_roblox_installer_bundle(&app_dir).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
     }

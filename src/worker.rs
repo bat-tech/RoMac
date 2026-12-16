@@ -1,8 +1,9 @@
 use crate::app_state::{ImportedAccountResult, ToastLevel, UiCommand, WorkerEvent};
 use crate::instance_manager::{
     build_roblox_player_url, delete_clone, ensure_account_bundle, kill_account_instance,
-    kill_all_instances, launch_cloned_instance, list_cloned_bundles, parse_launch_input,
-    prune_orphan_clones, sanitize_id, scan_running_instances, ParsedInput, RunningInstance,
+    kill_all_instances, launch_base_roblox_app, launch_cloned_instance, list_cloned_bundles,
+    parse_launch_input, prune_orphan_clones, read_bundle_version, run_roblox_updater,
+    sanitize_id, scan_running_instances, ParsedInput, RunningInstance,
 };
 use crate::login_webview::spawn_login_window_async;
 use crate::models::{Account, AppConfig, LaunchTarget, PresenceInfo, PresenceType};
@@ -478,6 +479,35 @@ pub fn spawn_worker(
                         launch_batch(client, paths, shared, emit, accounts, target, config).await;
                     });
                 }
+                UiCommand::OpenBaseRoblox { config } => {
+                    let emit = emit.clone();
+                    emit(WorkerEvent::Status("Opening Roblox app...".into()));
+                    tokio::spawn(async move {
+                        let src = config.roblox_app_path.clone();
+                        match tokio::task::spawn_blocking(move || launch_base_roblox_app(&src)).await
+                        {
+                            Ok(Ok(())) => {
+                                emit(WorkerEvent::Toast {
+                                    text: "Opened Roblox app.".into(),
+                                    level: ToastLevel::Success,
+                                });
+                            }
+                            Ok(Err(e)) => {
+                                emit(WorkerEvent::Toast {
+                                    text: format!("Failed to open Roblox: {e}"),
+                                    level: ToastLevel::Error,
+                                });
+                            }
+                            Err(e) => {
+                                emit(WorkerEvent::Toast {
+                                    text: format!("Failed to open Roblox: {e}"),
+                                    level: ToastLevel::Error,
+                                });
+                            }
+                        }
+                        emit(WorkerEvent::Status("Ready.".into()));
+                    });
+                }
                 UiCommand::FollowUser {
                     accounts,
                     target_input,
@@ -679,6 +709,132 @@ pub fn spawn_worker(
                         });
                     });
                 }
+                UiCommand::UpdateRoblox { accounts, config } => {
+                    let paths = paths.clone();
+                    let emit = emit.clone();
+                    emit(WorkerEvent::Status("Running Roblox updater...".into()));
+                    tokio::spawn(async move {
+                        let src_old = config.roblox_app_path.clone();
+                        let old_version =
+                            tokio::task::spawn_blocking(move || read_bundle_version(&src_old).ok())
+                                .await
+                                .unwrap_or(None);
+
+                        let src_upd = config.roblox_app_path.clone();
+                        let update_res =
+                            tokio::task::spawn_blocking(move || run_roblox_updater(&src_upd)).await;
+                        match update_res {
+                            Ok(Ok(())) => {}
+                            Ok(Err(e)) => {
+                                emit(WorkerEvent::RobloxUpdateFinished {
+                                    message: format!("Roblox update failed: {e}"),
+                                    level: ToastLevel::Error,
+                                });
+                                emit(WorkerEvent::Status("Ready.".into()));
+                                return;
+                            }
+                            Err(e) => {
+                                emit(WorkerEvent::RobloxUpdateFinished {
+                                    message: format!("Roblox update failed: {e}"),
+                                    level: ToastLevel::Error,
+                                });
+                                emit(WorkerEvent::Status("Ready.".into()));
+                                return;
+                            }
+                        }
+
+                        let src_new = config.roblox_app_path.clone();
+                        let new_version =
+                            tokio::task::spawn_blocking(move || read_bundle_version(&src_new).ok())
+                                .await
+                                .unwrap_or(None);
+
+                        let dir_scan = paths.instances_dir.clone();
+                        let (existing_bundles, running) = tokio::task::spawn_blocking(move || {
+                            (
+                                list_cloned_bundles(&dir_scan),
+                                scan_running_instances(&dir_scan),
+                            )
+                        })
+                        .await
+                        .unwrap_or_default();
+
+                        if new_version.is_some() && new_version != old_version {
+                            let acct_map: HashMap<String, Account> = accounts
+                                .into_iter()
+                                .map(|a| (sanitize_id(&a.id), a))
+                                .collect();
+                            let mut rebuilt = 0usize;
+                            let mut skipped_running = 0usize;
+
+                            for bundle in existing_bundles {
+                                if bundle.source_version == new_version {
+                                    continue;
+                                }
+                                if running.contains_key(&bundle.account_id) {
+                                    skipped_running += 1;
+                                    continue;
+                                }
+                                if let Some(acct) = acct_map.get(&bundle.account_id) {
+                                    emit(WorkerEvent::Status(format!(
+                                        "Updating clone for {}...",
+                                        acct.username
+                                    )));
+                                    let src = config.roblox_app_path.clone();
+                                    let dir = paths.instances_dir.clone();
+                                    let aid = acct.id.clone();
+                                    let uname = acct.username.clone();
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        ensure_account_bundle(&src, &dir, &aid, &uname)
+                                    })
+                                    .await;
+                                    if matches!(res, Ok(Ok(_))) {
+                                        rebuilt += 1;
+                                    }
+                                }
+                            }
+
+                            let dir_list = paths.instances_dir.clone();
+                            let bundles =
+                                tokio::task::spawn_blocking(move || list_cloned_bundles(&dir_list))
+                                    .await
+                                    .unwrap_or_default();
+                            emit(WorkerEvent::ClonedBundlesListed { bundles });
+
+                            let ver_label = new_version.as_deref().unwrap_or("unknown");
+                            let message = match (rebuilt, skipped_running) {
+                                (0, 0) => format!("Updated Roblox to {ver_label}."),
+                                (r, 0) => {
+                                    format!("Updated Roblox to {ver_label} and refreshed {r} clone(s).")
+                                }
+                                (0, s) => format!(
+                                    "Updated Roblox to {ver_label} ({s} running clone(s) will update on next launch)."
+                                ),
+                                (r, s) => format!(
+                                    "Updated Roblox to {ver_label}, refreshed {r} clone(s) ({s} running will update on next launch)."
+                                ),
+                            };
+                            emit(WorkerEvent::RobloxUpdateFinished {
+                                message,
+                                level: ToastLevel::Success,
+                            });
+                        } else {
+                            emit(WorkerEvent::ClonedBundlesListed {
+                                bundles: existing_bundles,
+                            });
+                            let ver_label = new_version
+                                .or(old_version)
+                                .unwrap_or_else(|| "unknown".into());
+                            emit(WorkerEvent::RobloxUpdateFinished {
+                                message: format!(
+                                    "Roblox updater finished (version {ver_label} — unchanged)."
+                                ),
+                                level: ToastLevel::Info,
+                            });
+                        }
+                        emit(WorkerEvent::Status("Ready.".into()));
+                    });
+                }
                 UiCommand::CleanOrphanClones { valid_account_ids } => {
                     let dir = paths.instances_dir.clone();
                     let emit = emit.clone();
@@ -772,6 +928,15 @@ pub fn spawn_worker(
                         }
                     });
                 }
+                UiCommand::CheckForAppUpdate { manual } => {
+                    let emit = emit.clone();
+                    tokio::spawn(async move {
+                        let result = crate::updater::check_latest_release()
+                            .await
+                            .map_err(|e| e.to_string());
+                        emit(WorkerEvent::AppUpdateChecked { manual, result });
+                    });
+                }
             }
         }
     });
@@ -804,11 +969,15 @@ async fn launch_batch(
                 launched_ok += 1;
                 {
                     let mut guard = shared.write().await;
-                    guard.tracker.register_launch(
-                        sanitize_id(&acct.id),
-                        target.clone(),
-                        Instant::now(),
-                    );
+                    if matches!(target, LaunchTarget::HomeApp) {
+                        guard.tracker.clear_account(&sanitize_id(&acct.id));
+                    } else {
+                        guard.tracker.register_launch(
+                            sanitize_id(&acct.id),
+                            target.clone(),
+                            Instant::now(),
+                        );
+                    }
                 }
                 emit(WorkerEvent::AccountLaunched {
                     account_id: acct.id.clone(),
@@ -844,11 +1013,16 @@ async fn launch_batch(
     emit(WorkerEvent::RunningInstancesUpdated { running });
 
     if launched_ok > 0 {
-        emit(WorkerEvent::Toast {
-            text: format!(
+        let toast_text = if matches!(target, LaunchTarget::HomeApp) {
+            format!("Opened Roblox app for {launched_ok}/{total} account(s).")
+        } else {
+            format!(
                 "Launched {launched_ok}/{total} account(s) into {}.",
                 target.summary()
-            ),
+            )
+        };
+        emit(WorkerEvent::Toast {
+            text: toast_text,
             level: ToastLevel::Success,
         });
     }

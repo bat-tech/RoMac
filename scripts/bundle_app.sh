@@ -2,7 +2,8 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.0}"
+CARGO_VER="$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT_DIR/Cargo.toml" | head -n 1)"
+VERSION="${VERSION:-${CARGO_VER:-0.1.0}}"
 APP_NAME="RoMac"
 BUNDLE_DIR="$ROOT_DIR/target/bundle/$APP_NAME.app"
 BIN_PATH="$ROOT_DIR/target/release/romac"

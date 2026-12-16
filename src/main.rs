@@ -7,6 +7,7 @@ mod relaunch;
 mod roblox_api;
 mod storage;
 mod ui;
+mod updater;
 mod worker;
 
 use anyhow::Result;

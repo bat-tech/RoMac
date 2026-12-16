@@ -2,8 +2,10 @@ use crate::instance_manager::{read_bundle_version, ClonedBundleInfo};
 use crate::models::{AppConfig, VaultAuthMode};
 use crate::storage::AppPaths;
 use crate::ui::theme::{
-    card_frame, donate_button, secondary_button, status_pill, styled_text_edit, ThemeColors,
+    card_frame, donate_button, primary_button, secondary_button, status_pill, styled_text_edit,
+    ThemeColors,
 };
+use crate::updater::CURRENT_VERSION;
 use egui::{RichText, Ui};
 
 pub enum SettingsAction {
@@ -12,12 +14,15 @@ pub enum SettingsAction {
     OpenSetPasswordModal,
     SwitchToKeychain,
     LockVaultNow,
+    UpdateRoblox,
     RebuildAllClones,
     CleanUnusedClones,
     RefreshCloneList,
+    CheckForAppUpdate,
     OpenDonate,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_settings_tab(
     ui: &mut Ui,
     t: &ThemeColors,
@@ -25,6 +30,8 @@ pub fn render_settings_tab(
     auth_mode: VaultAuthMode,
     paths: &AppPaths,
     cloned_bundles: &[ClonedBundleInfo],
+    roblox_update_busy: bool,
+    app_update_check_busy: bool,
     donate_url: &str,
 ) -> SettingsAction {
     let mut action = SettingsAction::None;
@@ -129,7 +136,8 @@ pub fn render_settings_tab(
                                 );
                             });
 
-                            match read_bundle_version(&config.roblox_app_path) {
+                            let detected_version = read_bundle_version(&config.roblox_app_path);
+                            match &detected_version {
                                 Ok(ver) => {
                                     ui.label(
                                         RichText::new(format!("Detected version: {ver}"))
@@ -157,6 +165,24 @@ pub fn render_settings_tab(
                             ui.add_space(6.0);
 
                             ui.horizontal(|ui| {
+                                let update_label = if roblox_update_busy {
+                                    "Updating Roblox..."
+                                } else {
+                                    "Update Roblox"
+                                };
+                                if primary_button(
+                                    ui,
+                                    t,
+                                    update_label,
+                                    !roblox_update_busy && detected_version.is_ok(),
+                                )
+                                .on_hover_text(
+                                    "Run Roblox's official macOS updater and refresh idle clones",
+                                )
+                                .clicked()
+                                {
+                                    action = SettingsAction::UpdateRoblox;
+                                }
                                 if secondary_button(ui, t, "Refresh List", true).clicked() {
                                     action = SettingsAction::RefreshCloneList;
                                 }
@@ -174,11 +200,24 @@ pub fn render_settings_tab(
                                 ui.add_space(4.0);
                                 for b in cloned_bundles {
                                     let ver = b.source_version.as_deref().unwrap_or("unknown");
-                                    ui.label(
-                                        RichText::new(format!("{}  ·  v{ver}", b.bundle_name))
-                                            .small()
-                                            .color(t.text_secondary),
-                                    );
+                                    let is_outdated = detected_version
+                                        .as_ref()
+                                        .ok()
+                                        .is_some_and(|cur_ver| b.source_version.as_deref() != Some(cur_ver.as_str()));
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}  ·  v{ver}", b.bundle_name))
+                                                .small()
+                                                .color(t.text_secondary),
+                                        );
+                                        if is_outdated {
+                                            ui.label(
+                                                RichText::new("· outdated")
+                                                    .small()
+                                                    .color(t.warning),
+                                            );
+                                        }
+                                    });
                                 }
                             }
                         });
@@ -268,7 +307,60 @@ pub fn render_settings_tab(
 
                         ui.add_space(14.0);
 
-                        // 5. Support
+                        // 5. Updates
+                        ui.label(
+                            RichText::new("Updates")
+                                .small()
+                                .strong()
+                                .color(t.text_secondary),
+                        );
+                        ui.add_space(4.0);
+                        card_frame(t).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("RoMac v{CURRENT_VERSION}"));
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let label = if app_update_check_busy {
+                                            "Checking..."
+                                        } else {
+                                            "Check for Updates"
+                                        };
+                                        if secondary_button(
+                                            ui,
+                                            t,
+                                            label,
+                                            !app_update_check_busy,
+                                        )
+                                        .clicked()
+                                        {
+                                            action = SettingsAction::CheckForAppUpdate;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(4.0);
+                            if ui
+                                .checkbox(
+                                    &mut config.check_for_updates,
+                                    "Notify on startup when an update is available",
+                                )
+                                .changed()
+                            {
+                                dirty = true;
+                            }
+                            ui.label(
+                                RichText::new(
+                                    "Updates are manual — download the latest DMG from GitHub and replace RoMac.app in Applications.",
+                                )
+                                .small()
+                                .color(t.text_muted),
+                            );
+                        });
+
+                        ui.add_space(14.0);
+
+                        // 6. Support
                         ui.label(
                             RichText::new("Support")
                                 .small()

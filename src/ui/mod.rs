@@ -16,6 +16,7 @@ use crate::storage::{
     load_config, load_games_list, load_vault_envelope, save_config, save_games_list,
     save_vault_envelope, AppPaths,
 };
+use crate::updater::{open_release_url, ReleaseUpdateInfo, CURRENT_VERSION};
 use crate::worker::spawn_worker;
 use accounts::{render_accounts_tab, AccountsUiAction, AccountsViewState};
 use chrono::Utc;
@@ -90,10 +91,13 @@ pub struct RamMacApp {
     edit_modal: Option<EditAccountModal>,
     delete_modal: Option<ConfirmDeleteModal>,
     password_modal: PasswordSetupModal,
+    update_modal: Option<ReleaseUpdateInfo>,
 
     status_text: String,
     last_toast: Option<ToastMessage>,
     browser_login_busy: bool,
+    roblox_update_busy: bool,
+    app_update_check_busy: bool,
 
     cmd_tx: mpsc::UnboundedSender<UiCommand>,
     evt_rx: mpsc::UnboundedReceiver<WorkerEvent>,
@@ -139,6 +143,9 @@ impl RamMacApp {
                 validate_cookies: false,
             });
             let _ = cmd_tx.send(UiCommand::ListClonedBundles);
+            if config.check_for_updates {
+                let _ = cmd_tx.send(UiCommand::CheckForAppUpdate { manual: false });
+            }
         }
 
         Self {
@@ -162,9 +169,12 @@ impl RamMacApp {
             edit_modal: None,
             delete_modal: None,
             password_modal: PasswordSetupModal::default(),
+            update_modal: None,
             status_text: "Ready".to_string(),
             last_toast: None,
             browser_login_busy: false,
+            roblox_update_busy: false,
+            app_update_check_busy: false,
             cmd_tx,
             evt_rx,
             #[cfg(feature = "demo-capture")]
@@ -500,12 +510,15 @@ impl RamMacApp {
             edit_modal: None,
             delete_modal: None,
             password_modal: PasswordSetupModal::default(),
+            update_modal: None,
             status_text: "Ready · 2 active clones".to_string(),
             last_toast: Some(ToastMessage {
                 text: "Launched 2/2 account(s) into Place 2753915549.".into(),
                 level: ToastLevel::Success,
             }),
             browser_login_busy: false,
+            roblox_update_busy: false,
+            app_update_check_busy: false,
             cmd_tx,
             evt_rx,
             demo_capture: Some(DemoRuntimeState {
@@ -724,6 +737,10 @@ impl RamMacApp {
                 WorkerEvent::ClonedBundlesListed { bundles } => {
                     self.cloned_bundles = bundles;
                 }
+                WorkerEvent::RobloxUpdateFinished { message, level } => {
+                    self.roblox_update_busy = false;
+                    self.push_toast(message, level);
+                }
                 WorkerEvent::FavoritesLoaded { user_id, result } => {
                     self.games_state.loading_favorites = false;
                     match result {
@@ -770,6 +787,34 @@ impl RamMacApp {
                         }
                     }
                 }
+                WorkerEvent::AppUpdateChecked { manual, result } => {
+                    self.app_update_check_busy = false;
+                    match result {
+                        Ok(Some(info)) => {
+                            let skipped = self.config.skipped_update_version.as_deref()
+                                == Some(info.tag_name.as_str());
+                            if manual || !skipped {
+                                self.update_modal = Some(info);
+                            }
+                        }
+                        Ok(None) => {
+                            if manual {
+                                self.push_toast(
+                                    format!("RoMac v{CURRENT_VERSION} is up to date."),
+                                    ToastLevel::Success,
+                                );
+                            }
+                        }
+                        Err(err) => {
+                            if manual {
+                                self.push_toast(
+                                    format!("Update check failed: {err}"),
+                                    ToastLevel::Error,
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -783,6 +828,12 @@ impl RamMacApp {
     }
 
     fn trigger_launch_accounts(&self, target_accounts: Vec<Account>) {
+        if target_accounts.is_empty() {
+            let _ = self.cmd_tx.send(UiCommand::OpenBaseRoblox {
+                config: self.config.clone(),
+            });
+            return;
+        }
         match self.launch_bar.mode {
             crate::app_state::LaunchBarMode::PlaceOrLink => {
                 let _ = self.cmd_tx.send(UiCommand::LaunchPlaceOrLink {
@@ -1006,6 +1057,11 @@ impl eframe::App for RamMacApp {
                                     validate_cookies: false,
                                 });
                                 let _ = self.cmd_tx.send(UiCommand::ListClonedBundles);
+                                if self.config.check_for_updates {
+                                    let _ = self
+                                        .cmd_tx
+                                        .send(UiCommand::CheckForAppUpdate { manual: false });
+                                }
                             }
                             Err(e) => {
                                 pw.zeroize();
@@ -1167,6 +1223,11 @@ impl eframe::App for RamMacApp {
                 );
                 match bar_action {
                     LaunchBarAction::None => {}
+                    LaunchBarAction::OpenBaseRoblox => {
+                        let _ = self.cmd_tx.send(UiCommand::OpenBaseRoblox {
+                            config: self.config.clone(),
+                        });
+                    }
                     LaunchBarAction::LaunchPlaceOrLink | LaunchBarAction::FollowUser => {
                         let selected = self.selected_accounts();
                         self.trigger_launch_accounts(selected);
@@ -1320,6 +1381,8 @@ impl eframe::App for RamMacApp {
                             current_mode,
                             &self.paths,
                             &self.cloned_bundles,
+                            self.roblox_update_busy,
+                            self.app_update_check_busy,
                             BUY_ME_A_COFFEE_URL,
                         );
                         match act {
@@ -1388,6 +1451,13 @@ impl eframe::App for RamMacApp {
                             SettingsAction::LockVaultNow => {
                                 self.lock_vault_and_scrub();
                             }
+                            SettingsAction::UpdateRoblox => {
+                                self.roblox_update_busy = true;
+                                let _ = self.cmd_tx.send(UiCommand::UpdateRoblox {
+                                    accounts: self.accounts.clone(),
+                                    config: self.config.clone(),
+                                });
+                            }
                             SettingsAction::RebuildAllClones => {
                                 let _ = self.cmd_tx.send(UiCommand::RebuildAllClones {
                                     accounts: self.accounts.clone(),
@@ -1404,6 +1474,12 @@ impl eframe::App for RamMacApp {
                             SettingsAction::RefreshCloneList => {
                                 let _ = self.cmd_tx.send(UiCommand::ListClonedBundles);
                             }
+                            SettingsAction::CheckForAppUpdate => {
+                                self.app_update_check_busy = true;
+                                let _ = self
+                                    .cmd_tx
+                                    .send(UiCommand::CheckForAppUpdate { manual: true });
+                            }
                         }
                     }
                 }
@@ -1417,6 +1493,7 @@ impl eframe::App for RamMacApp {
             &mut self.edit_modal,
             &mut self.delete_modal,
             &mut self.password_modal,
+            &mut self.update_modal,
         );
         match modal_action {
             ModalAction::None => {}
@@ -1530,6 +1607,23 @@ impl eframe::App for RamMacApp {
                         self.push_toast(format!("Password setup failed: {e}"), ToastLevel::Error);
                     }
                 }
+            }
+            ModalAction::OpenUpdateDownload(url) => {
+                if let Err(e) = open_release_url(&url) {
+                    self.push_toast(
+                        format!("Failed to open release page: {e}"),
+                        ToastLevel::Error,
+                    );
+                }
+            }
+            ModalAction::SkipUpdateVersion(tag) => {
+                self.config.skipped_update_version = Some(tag.clone());
+                let _ = save_config(&self.paths, &self.config);
+                self.sync_worker_state();
+                self.push_toast(
+                    format!("Skipped update notification for {tag}."),
+                    ToastLevel::Info,
+                );
             }
         }
     }

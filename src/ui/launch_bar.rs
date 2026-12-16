@@ -28,6 +28,7 @@ impl Default for LaunchBarState {
 pub enum LaunchBarAction {
     None,
     LaunchPlaceOrLink,
+    OpenBaseRoblox,
     FollowUser,
 }
 
@@ -83,10 +84,24 @@ pub fn render_launch_bar(
 
                 match state.mode {
                     LaunchBarMode::PlaceOrLink => {
-                        let btn_label = if selected_count > 0 {
-                            format!("Launch Selected ({selected_count})")
+                        let (btn_label, hover_tip, click_action) = if selected_count == 0 {
+                            (
+                                "Open Roblox".to_string(),
+                                "No accounts selected — opens the standard Roblox app",
+                                LaunchBarAction::OpenBaseRoblox,
+                            )
+                        } else if state.place_input.trim().is_empty() {
+                            (
+                                format!("Open App ({selected_count})"),
+                                "No Place ID entered — opens the Roblox app for selected account(s)",
+                                LaunchBarAction::LaunchPlaceOrLink,
+                            )
                         } else {
-                            "Launch Selected".to_string()
+                            (
+                                format!("Launch Selected ({selected_count})"),
+                                "Launch selected account(s) into the specified place or link",
+                                LaunchBarAction::LaunchPlaceOrLink,
+                            )
                         };
                         let btn_reserve = 165.0;
                         let job_w = 190.0;
@@ -109,23 +124,29 @@ pub fn render_launch_bar(
                         ));
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if primary_button(
-                                ui,
-                                t,
-                                &btn_label,
-                                selected_count > 0 && !state.place_input.trim().is_empty(),
-                            )
-                            .clicked()
+                            if primary_button(ui, t, &btn_label, true)
+                                .on_hover_text(hover_tip)
+                                .clicked()
                             {
-                                action = LaunchBarAction::LaunchPlaceOrLink;
+                                action = click_action;
                             }
                         });
                     }
                     LaunchBarMode::FollowUser => {
-                        let btn_label = if selected_count > 0 {
-                            format!("Follow ({selected_count})")
+                        let (btn_label, enabled, hover_tip, click_action) = if selected_count == 0 {
+                            (
+                                "Open Roblox".to_string(),
+                                true,
+                                "No accounts selected — opens the standard Roblox app",
+                                LaunchBarAction::OpenBaseRoblox,
+                            )
                         } else {
-                            "Follow Selected".to_string()
+                            (
+                                format!("Follow ({selected_count})"),
+                                !state.follow_input.trim().is_empty(),
+                                "Follow the target user with selected account(s)",
+                                LaunchBarAction::FollowUser,
+                            )
                         };
                         let btn_reserve = 155.0;
                         let picker_w = if accounts.is_empty() { 0.0 } else { 175.0 };
@@ -163,15 +184,11 @@ pub fn render_launch_bar(
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if primary_button(
-                                ui,
-                                t,
-                                &btn_label,
-                                selected_count > 0 && !state.follow_input.trim().is_empty(),
-                            )
-                            .clicked()
+                            if primary_button(ui, t, &btn_label, enabled)
+                                .on_hover_text(hover_tip)
+                                .clicked()
                             {
-                                action = LaunchBarAction::FollowUser;
+                                action = click_action;
                             }
                         });
                     }

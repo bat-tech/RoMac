@@ -128,6 +128,7 @@ pub struct PresenceInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LaunchTarget {
+    HomeApp,
     Place {
         place_id: u64,
     },
@@ -149,6 +150,7 @@ pub enum LaunchTarget {
 impl LaunchTarget {
     pub fn summary(&self) -> String {
         match self {
+            Self::HomeApp => "Roblox App".to_string(),
             Self::Place { place_id } => format!("Place {place_id}"),
             Self::Job { place_id, job_id } => {
                 let short = if job_id.len() > 8 {
@@ -171,7 +173,7 @@ impl LaunchTarget {
             Self::Place { place_id }
             | Self::Job { place_id, .. }
             | Self::PrivateServer { place_id, .. } => Some(*place_id),
-            Self::FollowUser { .. } => None,
+            Self::HomeApp | Self::FollowUser { .. } => None,
         }
     }
 }
@@ -250,6 +252,8 @@ pub struct AppConfig {
     pub dark_mode: bool,
     pub sort_mode: SortMode,
     pub sort_ascending: bool,
+    pub check_for_updates: bool,
+    pub skipped_update_version: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -267,6 +271,8 @@ impl Default for AppConfig {
             dark_mode: true,
             sort_mode: SortMode::GroupThenName,
             sort_ascending: true,
+            check_for_updates: true,
+            skipped_update_version: None,
         }
     }
 }

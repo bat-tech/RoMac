@@ -1,5 +1,6 @@
 use crate::instance_manager::{ClonedBundleInfo, RunningInstance};
 use crate::models::{Account, AppConfig, GameInfo, PresenceInfo};
+use crate::updater::ReleaseUpdateInfo;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
 
@@ -68,6 +69,9 @@ pub enum UiCommand {
         job_id: String,
         config: AppConfig,
     },
+    OpenBaseRoblox {
+        config: AppConfig,
+    },
     FollowUser {
         accounts: Vec<Account>,
         target_input: String,
@@ -82,6 +86,10 @@ pub enum UiCommand {
         account_id: String,
     },
     RebuildAllClones {
+        accounts: Vec<Account>,
+        config: AppConfig,
+    },
+    UpdateRoblox {
         accounts: Vec<Account>,
         config: AppConfig,
     },
@@ -103,6 +111,9 @@ pub enum UiCommand {
     },
     ClearRelaunchSession {
         account_id: String,
+    },
+    CheckForAppUpdate {
+        manual: bool,
     },
 }
 
@@ -149,6 +160,10 @@ pub enum WorkerEvent {
     ClonedBundlesListed {
         bundles: Vec<ClonedBundleInfo>,
     },
+    RobloxUpdateFinished {
+        message: String,
+        level: ToastLevel,
+    },
     FavoritesLoaded {
         user_id: u64,
         result: Result<Vec<GameInfo>, String>,
@@ -162,5 +177,9 @@ pub enum WorkerEvent {
     ImageLoaded {
         url: String,
         bytes: Vec<u8>,
+    },
+    AppUpdateChecked {
+        manual: bool,
+        result: Result<Option<ReleaseUpdateInfo>, String>,
     },
 }
