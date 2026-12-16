@@ -331,7 +331,7 @@ impl RamMacApp {
             RunningInstance {
                 pid: 48210,
                 clone_path: PathBuf::from(
-                    "~/Library/Application Support/romac/instances/Roblox_100001.app",
+                    "~/Library/Application Support/romac/instances/Roblox (AlexBuilder).app",
                 ),
             },
         );
@@ -340,7 +340,7 @@ impl RamMacApp {
             RunningInstance {
                 pid: 48294,
                 clone_path: PathBuf::from(
-                    "~/Library/Application Support/romac/instances/Roblox_100002.app",
+                    "~/Library/Application Support/romac/instances/Roblox (SkyTrader_Alt).app",
                 ),
             },
         );
@@ -409,22 +409,25 @@ impl RamMacApp {
         let cloned_bundles = vec![
             ClonedBundleInfo {
                 account_id: "100001".into(),
+                bundle_name: "Roblox (AlexBuilder).app".into(),
                 bundle_path: PathBuf::from(
-                    "~/Library/Application Support/romac/instances/Roblox_100001.app",
+                    "~/Library/Application Support/romac/instances/Roblox (AlexBuilder).app",
                 ),
                 source_version: Some("7491426 (0.749.0)".into()),
             },
             ClonedBundleInfo {
                 account_id: "100002".into(),
+                bundle_name: "Roblox (SkyTrader_Alt).app".into(),
                 bundle_path: PathBuf::from(
-                    "~/Library/Application Support/romac/instances/Roblox_100002.app",
+                    "~/Library/Application Support/romac/instances/Roblox (SkyTrader_Alt).app",
                 ),
                 source_version: Some("7491426 (0.749.0)".into()),
             },
             ClonedBundleInfo {
                 account_id: "100003".into(),
+                bundle_name: "Roblox (NovaGrind01).app".into(),
                 bundle_path: PathBuf::from(
-                    "~/Library/Application Support/romac/instances/Roblox_100003.app",
+                    "~/Library/Application Support/romac/instances/Roblox (NovaGrind01).app",
                 ),
                 source_version: Some("7491426 (0.749.0)".into()),
             },

@@ -19,7 +19,7 @@ A fast, pure-Rust macOS Roblox Account Manager built with `egui`/`eframe`, inspi
 ## Features
 
 - **Per-Account Cloned `Roblox.app` Multi-Instance:**
-  - Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox_<user_id>.app` (near-zero extra disk usage).
+  - Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox (<username>).app` (near-zero extra disk usage).
   - Patches `Contents/Info.plist` with a unique `CFBundleIdentifier`, account-labeled `CFBundleDisplayName`, and `LSMultipleInstancesProhibited = false`, clears quarantine attributes, and applies an ad-hoc signature.
   - Automatically detects Roblox client updates via `CFBundleVersion` and rebuilds stale clones.
 - **Account Management & Encrypted Vault:**

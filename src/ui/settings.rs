@@ -175,12 +175,9 @@ pub fn render_settings_tab(
                                 for b in cloned_bundles {
                                     let ver = b.source_version.as_deref().unwrap_or("unknown");
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Roblox_{}.app  ·  v{ver}",
-                                            b.account_id
-                                        ))
-                                        .small()
-                                        .color(t.text_secondary),
+                                        RichText::new(format!("{}  ·  v{ver}", b.bundle_name))
+                                            .small()
+                                            .color(t.text_secondary),
                                     );
                                 }
                             }

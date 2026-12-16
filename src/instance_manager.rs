@@ -11,6 +11,7 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 use url::Url;
 
 const VERSION_MARKER_FILE: &str = ".ram_source_version";
+const ACCOUNT_ID_MARKER_FILE: &str = ".ram_account_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedInput {
@@ -27,6 +28,7 @@ pub struct RunningInstance {
 #[derive(Debug, Clone)]
 pub struct ClonedBundleInfo {
     pub account_id: String,
+    pub bundle_name: String,
     pub bundle_path: PathBuf,
     pub source_version: Option<String>,
 }
@@ -43,6 +45,13 @@ pub fn sanitize_id(id: &str) -> String {
         .collect()
 }
 
+fn sanitize_bundle_username(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .collect()
+}
+
 fn sanitize_display_label(raw: &str) -> String {
     raw.chars()
         .filter(|c| !c.is_control())
@@ -52,14 +61,45 @@ fn sanitize_display_label(raw: &str) -> String {
         .to_string()
 }
 
-pub fn clone_path(instances_dir: &Path, account_id: &str) -> PathBuf {
-    let sanitized = sanitize_id(account_id);
-    let safe_id = if sanitized.is_empty() {
-        "unknown".to_string()
+pub fn clone_path(instances_dir: &Path, account_id: &str, username: &str) -> PathBuf {
+    let clean_user = sanitize_bundle_username(username);
+    let safe_name = if !clean_user.is_empty() {
+        clean_user
     } else {
-        sanitized
+        let sanitized_id = sanitize_id(account_id);
+        if sanitized_id.is_empty() {
+            "unknown".to_string()
+        } else {
+            sanitized_id
+        }
     };
-    instances_dir.join(format!("Roblox_{safe_id}.app"))
+    instances_dir.join(format!("Roblox ({safe_name}).app"))
+}
+
+pub fn bundle_account_id(bundle_path: &Path) -> Option<String> {
+    let marker = bundle_path.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
+    if let Ok(raw) = fs::read_to_string(&marker) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let name = bundle_path.file_name()?.to_str()?;
+    if let Some(rest) = name.strip_prefix("Roblox_") {
+        if let Some(id) = rest.strip_suffix(".app") {
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        }
+    }
+    if let Some(rest) = name.strip_prefix("Roblox (") {
+        if let Some(id) = rest.strip_suffix(").app") {
+            if !id.is_empty() {
+                return Some(id.to_string());
+            }
+        }
+    }
+    None
 }
 
 fn is_allowed_roblox_host(host: &str) -> bool {
@@ -325,6 +365,7 @@ fn clone_bundle_needs_rebuild(
     source_version: &str,
     dest_app: &Path,
     expected_display_name: &str,
+    expected_account_id: &str,
 ) -> bool {
     if !dest_app.exists() {
         return true;
@@ -334,6 +375,14 @@ fn clone_bundle_needs_rebuild(
         return true;
     };
     if marker.trim() != source_version {
+        return true;
+    }
+
+    let id_marker_path = dest_app.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
+    let Ok(id_marker) = fs::read_to_string(&id_marker_path) else {
+        return true;
+    };
+    if id_marker.trim() != expected_account_id {
         return true;
     }
 
@@ -366,20 +415,29 @@ pub fn ensure_account_bundle(
     verify_source_roblox_bundle(source_roblox_app)?;
     fs::create_dir_all(instances_dir)?;
 
+    let sanitized_aid = sanitize_id(account_id);
     let source_version = read_bundle_version(source_roblox_app)?;
-    let dest_app = clone_path(instances_dir, account_id);
+    let dest_app = clone_path(instances_dir, account_id, display_username);
     if dest_app.parent() != Some(instances_dir) {
         bail!("Invalid clone destination path");
     }
 
+    // Remove legacy ID-named clones or previous username clones for this same account
+    for existing in list_cloned_bundles(instances_dir) {
+        if existing.account_id == sanitized_aid && existing.bundle_path != dest_app {
+            let _ = kill_account_instance(instances_dir, account_id);
+            let _ = fs::remove_dir_all(&existing.bundle_path);
+        }
+    }
+
     let clean_user = sanitize_display_label(display_username);
     let expected_label = if clean_user.is_empty() {
-        format!("Roblox ({})", sanitize_id(account_id))
+        format!("Roblox ({sanitized_aid})")
     } else {
         format!("Roblox ({clean_user})")
     };
 
-    if !clone_bundle_needs_rebuild(&source_version, &dest_app, &expected_label) {
+    if !clone_bundle_needs_rebuild(&source_version, &dest_app, &expected_label, &sanitized_aid) {
         return Ok(dest_app);
     }
 
@@ -443,6 +501,8 @@ pub fn ensure_account_bundle(
 
     let marker_path = dest_app.join("Contents").join(VERSION_MARKER_FILE);
     fs::write(&marker_path, source_version.as_bytes())?;
+    let id_marker_path = dest_app.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
+    fs::write(&id_marker_path, sanitized_aid.as_bytes())?;
 
     Ok(dest_app)
 }
@@ -498,10 +558,10 @@ pub fn scan_running_instances(instances_dir: &Path) -> HashMap<String, RunningIn
         }
         for ancestor in exe.ancestors() {
             if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
-                if let Some(rest) = name.strip_prefix("Roblox_") {
-                    if let Some(acct_id) = rest.strip_suffix(".app") {
+                if name.ends_with(".app") && (name.starts_with("Roblox (") || name.starts_with("Roblox_")) {
+                    if let Some(acct_id) = bundle_account_id(ancestor) {
                         result.insert(
-                            acct_id.to_string(),
+                            acct_id,
                             RunningInstance {
                                 pid: pid.as_u32(),
                                 clone_path: ancestor.to_path_buf(),
@@ -585,31 +645,37 @@ pub fn list_cloned_bundles(instances_dir: &Path) -> Vec<ClonedBundleInfo> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if let Some(rest) = name.strip_prefix("Roblox_") {
-            if let Some(acct_id) = rest.strip_suffix(".app") {
+        if name.ends_with(".app") && (name.starts_with("Roblox (") || name.starts_with("Roblox_")) {
+            if let Some(acct_id) = bundle_account_id(&path) {
                 let marker = fs::read_to_string(path.join("Contents").join(VERSION_MARKER_FILE))
                     .ok()
                     .map(|s| s.trim().to_string());
                 items.push(ClonedBundleInfo {
-                    account_id: acct_id.to_string(),
+                    account_id: acct_id,
+                    bundle_name: name.to_string(),
                     bundle_path: path,
                     source_version: marker,
                 });
             }
         }
     }
-    items.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    items.sort_by(|a, b| a.bundle_name.cmp(&b.bundle_name));
     items
 }
 
 pub fn delete_clone(instances_dir: &Path, account_id: &str) -> Result<bool> {
-    let path = clone_path(instances_dir, account_id);
-    if path.exists() {
-        let _ = kill_account_instance(instances_dir, account_id);
-        fs::remove_dir_all(&path)?;
-        return Ok(true);
+    let sanitized = sanitize_id(account_id);
+    let _ = kill_account_instance(instances_dir, account_id);
+    let mut removed_any = false;
+    for bundle in list_cloned_bundles(instances_dir) {
+        if bundle.account_id == sanitized || bundle.account_id == account_id {
+            if bundle.bundle_path.exists() {
+                fs::remove_dir_all(&bundle.bundle_path)?;
+                removed_any = true;
+            }
+        }
     }
-    Ok(false)
+    Ok(removed_any)
 }
 
 pub fn prune_orphan_clones(instances_dir: &Path, valid_account_ids: &HashSet<String>) -> usize {
@@ -758,10 +824,36 @@ mod tests {
     }
 
     #[test]
+    fn clone_path_uses_username_and_bundle_account_id_reads_marker_and_legacy() {
+        let dir = Path::new("/tmp/instances");
+        assert_eq!(
+            clone_path(dir, "987654321", "SampleUser"),
+            dir.join("Roblox (SampleUser).app")
+        );
+        assert_eq!(
+            clone_path(dir, "987654321", ""),
+            dir.join("Roblox (987654321).app")
+        );
+
+        let tmp = std::env::temp_dir().join(format!("ram_mac_marker_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let new_bundle = tmp.join("Roblox (SampleUser).app");
+        fs::create_dir_all(new_bundle.join("Contents")).unwrap();
+        fs::write(new_bundle.join("Contents").join(ACCOUNT_ID_MARKER_FILE), "987654321").unwrap();
+        assert_eq!(bundle_account_id(&new_bundle).as_deref(), Some("987654321"));
+
+        let legacy_bundle = tmp.join("Roblox_987654321.app");
+        fs::create_dir_all(legacy_bundle.join("Contents")).unwrap();
+        assert_eq!(bundle_account_id(&legacy_bundle).as_deref(), Some("987654321"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn patch_mock_bundle_info_plist_and_detect_stale_version() {
         let tmp = std::env::temp_dir().join(format!("ram_mac_plist_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        let contents_dir = tmp.join("Roblox_123.app").join("Contents");
+        let contents_dir = tmp.join("Roblox (my_alt).app").join("Contents");
         fs::create_dir_all(&contents_dir).unwrap();
 
         let mut root = plist::Dictionary::new();
@@ -780,7 +872,7 @@ mod tests {
             .to_file_xml(contents_dir.join("Info.plist"))
             .unwrap();
 
-        let clone_root = tmp.join("Roblox_123.app");
+        let clone_root = tmp.join("Roblox (my_alt).app");
         patch_clone_info_plist(&clone_root, "123", "my_alt").unwrap();
 
         let patched = Value::from_file(contents_dir.join("Info.plist")).unwrap();
@@ -800,8 +892,9 @@ mod tests {
         assert!(dict.get("CFBundleURLTypes").is_some());
 
         fs::write(contents_dir.join(VERSION_MARKER_FILE), "7491426 (0.749.0)").unwrap();
-        assert!(!clone_bundle_needs_rebuild("7491426 (0.749.0)", &clone_root, "Roblox (my_alt)"));
-        assert!(clone_bundle_needs_rebuild("7500000 (0.750.0)", &clone_root, "Roblox (my_alt)"));
+        fs::write(contents_dir.join(ACCOUNT_ID_MARKER_FILE), "123").unwrap();
+        assert!(!clone_bundle_needs_rebuild("7491426 (0.749.0)", &clone_root, "Roblox (my_alt)", "123"));
+        assert!(clone_bundle_needs_rebuild("7500000 (0.750.0)", &clone_root, "Roblox (my_alt)", "123"));
 
         let _ = fs::remove_dir_all(&tmp);
     }
