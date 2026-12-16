@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RoMac — Free Open-Source Roblox Account Manager for Mac (macOS)</title>
+  <meta name="description" content="RoMac is a free, open-source Roblox Account Manager for Mac (Apple Silicon M1/M2/M3/M4) built in Rust. Run multiple Roblox accounts simultaneously on macOS with APFS cloning, encrypted cookie vault, browser login, auto-relaunch, and follow user.">
+  <meta name="keywords" content="roblox account manager for mac, roblox account manager macos, multi roblox mac, roblox alt manager mac, run multiple roblox accounts mac, romac, apple silicon roblox">
+  <link rel="canonical" href="https://bat-tech.github.io/RoMac/">
+  <link rel="icon" type="image/png" href="assets/icon.png">
+
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="RoMac — Roblox Account Manager for Mac">
+  <meta property="og:description" content="Free, open-source macOS multi-instance Roblox Account Manager built in Rust. Encrypted cookie vault, per-account APFS cloned Roblox.app bundles, browser login, and auto-relaunch.">
+  <meta property="og:url" content="https://bat-tech.github.io/RoMac/">
+  <meta property="og:image" content="https://bat-tech.github.io/RoMac/assets/screenshots/accounts-dark.png">
+
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="RoMac — Roblox Account Manager for Mac">
+  <meta name="twitter:description" content="Run multiple Roblox accounts simultaneously on macOS (Apple Silicon) with encrypted local cookie storage and zero telemetry.">
+  <meta name="twitter:image" content="https://bat-tech.github.io/RoMac/assets/screenshots/accounts-dark.png">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "RoMac",
+    "operatingSystem": "macOS 12+ (Apple Silicon)",
+    "applicationCategory": "UtilitiesApplication",
+    "url": "https://bat-tech.github.io/RoMac/",
+    "downloadUrl": "https://github.com/bat-tech/RoMac/releases/latest",
+    "softwareVersion": "0.1.0",
+    "license": "https://opensource.org/licenses/MIT",
+    "description": "Free, open-source Roblox Account Manager for macOS built in Rust with per-account APFS multi-instance cloning, AES-256-GCM encrypted vault, incognito browser login, and auto-relaunch.",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "How do I run multiple Roblox accounts on Mac?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Install RoMac, add your Roblox accounts via Browser Login or cookie import, select multiple accounts, enter a Place ID, VIP link, or Follow User target, and click Launch Selected. RoMac creates isolated APFS clones named Roblox (<username>).app and launches each with its own single-use authentication ticket."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is RoMac safe and does it send my .ROBLOSECURITY cookie anywhere?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. RoMac is 100% open-source with zero telemetry or third-party servers. Cookies stay on your Mac inside an AES-256-GCM encrypted vault protected by macOS Keychain or Argon2id Master Password, and network calls go strictly over HTTPS to *.roblox.com with redirects disabled."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Do cloned Roblox apps take up extra disk space on macOS?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No meaningful extra space. RoMac uses APFS copy-on-write cloning (cp -c -R), so cloned bundles share underlying blocks with /Applications/Roblox.app."
+        }
+      }
+    ]
+  }
+  </script>
+
+  <style>
+    :root {
+      --canvas: #191B1F;
+      --chrome: #202227;
+      --card: #25282E;
+      --input: #15171A;
+      --border: #32363F;
+      --text: #ECEEF2;
+      --text-sec: #9BA1AE;
+      --text-muted: #737A88;
+      --accent: #0A84FF;
+      --success: #30D158;
+      --donate: #F5C542;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--canvas);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+      font-size: 15px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    .topbar {
+      background: var(--chrome);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+
+    .topbar-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      color: var(--text);
+      font-weight: 600;
+      font-size: 16px;
+    }
+
+    .brand img {
+      width: 28px;
+      height: 28px;
+      border-radius: 6px;
+    }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      font-size: 14px;
+    }
+
+    .nav-links a { color: var(--text-sec); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 48px 24px 72px;
+    }
+
+    .hero {
+      text-align: center;
+      max-width: 720px;
+      margin: 0 auto 44px;
+    }
+
+    .hero-icon {
+      width: 84px;
+      height: 84px;
+      margin-bottom: 16px;
+    }
+
+    .badge-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+
+    .pill {
+      display: inline-block;
+      padding: 3px 10px;
+      font-size: 12px;
+      font-weight: 500;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text-sec);
+    }
+
+    .pill.green {
+      color: var(--success);
+      border-color: rgba(48, 209, 88, 0.32);
+      background: rgba(48, 209, 88, 0.12);
+    }
+
+    h1 {
+      margin: 0 0 14px;
+      font-size: clamp(28px, 4vw, 40px);
+      line-height: 1.15;
+      letter-spacing: -0.02em;
+      font-weight: 700;
+    }
+
+    .hero p {
+      margin: 0 auto 26px;
+      color: var(--text-sec);
+      font-size: 16px;
+      max-width: 620px;
+    }
+
+    .cta-row {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 38px;
+      padding: 0 18px;
+      border-radius: 7px;
+      font-size: 14px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      cursor: pointer;
+      text-decoration: none !important;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+
+    .btn-secondary {
+      background: var(--card);
+      color: var(--text);
+    }
+
+    .btn-donate {
+      background: rgba(245, 197, 66, 0.12);
+      border-color: rgba(245, 197, 66, 0.42);
+      color: var(--donate);
+    }
+
+    .showcase {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      margin-bottom: 52px;
+    }
+
+    .tab-bar {
+      display: flex;
+      justify-content: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 3px;
+      width: fit-content;
+      margin: 0 auto 14px;
+    }
+
+    .tab-btn {
+      background: transparent;
+      border: 1px solid transparent;
+      color: var(--text-sec);
+      padding: 6px 14px;
+      border-radius: 6px;
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+
+    .tab-btn.active {
+      background: var(--card);
+      border-color: var(--border);
+      color: var(--text);
+    }
+
+    .shot-img {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+    }
+
+    h2 {
+      font-size: 22px;
+      margin: 0 0 16px;
+      letter-spacing: -0.01em;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 14px;
+      margin-bottom: 52px;
+    }
+
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+    }
+
+    .card h3 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+
+    .card p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-sec);
+    }
+
+    .install-box {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 20px;
+      margin-bottom: 52px;
+    }
+
+    .install-box ol {
+      margin: 0;
+      padding-left: 20px;
+      color: var(--text-sec);
+    }
+
+    .install-box li + li { margin-top: 8px; }
+
+    .cmd-row {
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--input);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 8px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 13px;
+      color: var(--text);
+      overflow-x: auto;
+    }
+
+    .copy-btn {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text-sec);
+      border-radius: 5px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+
+    .faq {
+      display: grid;
+      gap: 12px;
+      margin-bottom: 48px;
+    }
+
+    .faq h3 {
+      margin: 0 0 6px;
+      font-size: 15px;
+    }
+
+    .faq p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-sec);
+    }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 22px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top">
+        <img src="assets/icon.png" alt="RoMac app icon">
+        <span>RoMac</span>
+      </a>
+      <nav class="nav-links">
+        <a href="#features">Features</a>
+        <a href="#install">Install</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/bat-tech/RoMac/blob/main/SECURITY.md">Security</a>
+        <a href="https://github.com/bat-tech/RoMac">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" id="top">
+    <section class="hero">
+      <img class="hero-icon" src="assets/icon.png" alt="RoMac icon">
+      <div class="badge-row">
+        <span class="pill green">Free &amp; Open Source (MIT)</span>
+        <span class="pill">Apple Silicon (M1–M4)</span>
+        <span class="pill">Built in Pure Rust</span>
+      </div>
+      <h1>Roblox Account Manager for Mac</h1>
+      <p>
+        Manage all your Roblox accounts and run multiple Roblox instances at the same time on macOS — with local AES-256-GCM cookie encryption, APFS copy-on-write cloning, incognito browser login, and auto-relaunch.
+      </p>
+      <div class="cta-row">
+        <a class="btn btn-primary" href="https://github.com/bat-tech/RoMac/releases/latest">Download DMG (v0.1.0)</a>
+        <a class="btn btn-secondary" href="https://github.com/bat-tech/RoMac">View Source on GitHub</a>
+        <a class="btn btn-donate" href="https://buymeacoffee.com/nowbat">Buy Me a Coffee</a>
+      </div>
+    </section>
+
+    <section class="showcase" aria-label="App screenshots">
+      <div class="tab-bar" role="tablist">
+        <button class="tab-btn active" data-src="assets/screenshots/accounts-dark.png" data-alt="RoMac Accounts Dashboard in Dark Mode">Accounts (Dark)</button>
+        <button class="tab-btn" data-src="assets/screenshots/games-dark.png" data-alt="RoMac Game Browser">Games</button>
+        <button class="tab-btn" data-src="assets/screenshots/settings-dark.png" data-alt="RoMac Settings and APFS Clones">Settings</button>
+        <button class="tab-btn" data-src="assets/screenshots/accounts-light.png" data-alt="RoMac Accounts Dashboard in Light Mode">Light Mode</button>
+      </div>
+      <img id="preview-img" class="shot-img" src="assets/screenshots/accounts-dark.png" alt="RoMac Accounts Dashboard in Dark Mode">
+    </section>
+
+    <section id="features">
+      <h2>Built for macOS Multi-Instancing</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Username-Named APFS Clones</h3>
+          <p>Clones <code>Roblox.app</code> using APFS copy-on-write into <code>Roblox (&lt;username&gt;).app</code> with isolated bundle IDs and near-zero extra disk usage.</p>
+        </article>
+        <article class="card">
+          <h3>Encrypted Local Vault</h3>
+          <p>Your <code>.ROBLOSECURITY</code> cookies stay encrypted locally with AES-256-GCM + AAD via macOS Keychain or an Argon2id Master Password.</p>
+        </article>
+        <article class="card">
+          <h3>Browser Login &amp; Bulk Import</h3>
+          <p>Sign in with an isolated incognito WKWebView window or bulk-paste cookies. Includes groups, aliases, notes, presence, and cookie age warnings.</p>
+        </article>
+        <article class="card">
+          <h3>Launch, Follow &amp; Auto-Relaunch</h3>
+          <p>Launch by Place ID, Job ID, VIP / <code>/share</code> link, or Follow User. Automatically relaunches crashed or disconnected instances.</p>
+        </article>
+      </div>
+    </section>
+
+    <section id="install" class="install-box">
+      <h2>Quick Install</h2>
+      <ol>
+        <li>Download the latest <code>RoMac-*-arm64.dmg</code> from <a href="https://github.com/bat-tech/RoMac/releases/latest">GitHub Releases</a> and drag <strong>RoMac.app</strong> to <strong>Applications</strong>.</li>
+        <li>
+          Clear the macOS Gatekeeper quarantine flag once (ad-hoc signed open-source build):
+          <div class="cmd-row">
+            <code id="xattr-cmd">xattr -cr /Applications/RoMac.app</code>
+            <button class="copy-btn" type="button" id="copy-btn">Copy</button>
+          </div>
+        </li>
+        <li>Open <strong>RoMac</strong> from Applications. Requires Roblox installed at <code>/Applications/Roblox.app</code>.</li>
+      </ol>
+    </section>
+
+    <section id="faq">
+      <h2>Frequently Asked Questions</h2>
+      <div class="faq">
+        <div class="card">
+          <h3>How does RoMac run multiple Roblox accounts on Mac?</h3>
+          <p>macOS normally enforces a single instance of <code>Roblox.app</code>. RoMac creates lightweight per-account APFS clones named <code>Roblox (&lt;username&gt;).app</code> with unique bundle identifiers and launches each with a single-use authentication ticket.</p>
+        </div>
+        <div class="card">
+          <h3>Does RoMac ever upload or log my cookies?</h3>
+          <p>Never. There are zero analytics or third-party servers. API requests use HTTPS-only with redirects disabled strictly to <code>*.roblox.com</code>, debug logs redact cookies, and locking the vault scrubs cookies from memory.</p>
+        </div>
+        <div class="card">
+          <h3>Can I verify the DMG matches the source code?</h3>
+          <p>Yes — RoMac builds directly from source using GitHub Actions on Apple Silicon (<code>macos-14</code>) runners, and you can build the <code>.dmg</code> yourself with <code>./scripts/build_dmg.sh</code>.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>RoMac · MIT License · Pure Rust</span>
+      <span>
+        <a href="https://github.com/bat-tech/RoMac">GitHub</a> ·
+        <a href="https://github.com/bat-tech/RoMac/blob/main/SECURITY.md">Security</a> ·
+        <a href="https://buymeacoffee.com/nowbat">Buy Me a Coffee</a>
+      </span>
+    </footer>
+  </main>
+
+  <script>
+    const preview = document.getElementById("preview-img");
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        preview.src = btn.dataset.src;
+        preview.alt = btn.dataset.alt;
+      });
+    });
+
+    const copyBtn = document.getElementById("copy-btn");
+    copyBtn.addEventListener("click", async () => {
+      const cmd = document.getElementById("xattr-cmd").textContent;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        copyBtn.textContent = "Copied";
+        setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
+      } catch (_) {}
+    });
+  </script>
+</body>
+</html>

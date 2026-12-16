@@ -2,12 +2,12 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="0.1.0"
+VERSION="${VERSION:-0.1.0}"
 APP_BUNDLE="$ROOT_DIR/target/bundle/RoMac.app"
 DMG_PATH="$ROOT_DIR/target/bundle/RoMac-${VERSION}-arm64.dmg"
 
 if [ ! -d "$APP_BUNDLE" ]; then
-  bash "$ROOT_DIR/scripts/bundle_app.sh"
+  VERSION="$VERSION" bash "$ROOT_DIR/scripts/bundle_app.sh"
 fi
 
 STAGING_DIR="$(mktemp -d)"

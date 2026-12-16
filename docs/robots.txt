@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://bat-tech.github.io/RoMac/sitemap.xml

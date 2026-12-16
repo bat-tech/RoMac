@@ -1,0 +1,81 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build RoMac.app & DMG
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          chmod +x scripts/bundle_app.sh scripts/build_dmg.sh
+          ./scripts/bundle_app.sh
+          ./scripts/build_dmg.sh
+          codesign -v "target/bundle/RoMac.app"
+          DMG="target/bundle/RoMac-${VERSION}-arm64.dmg"
+          SHA=$(shasum -a 256 "$DMG" | awk '{print $1}')
+          echo "dmg=${DMG}" >> "$GITHUB_OUTPUT"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+        id: build
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          DMG="${{ steps.build.outputs.dmg }}"
+          SHA="${{ steps.build.outputs.sha }}"
+          NOTES=$(cat <<EOF
+## RoMac — Roblox Account Manager for Mac (${TAG})
+
+Built reproducibly on GitHub Actions (\`macos-14\` Apple Silicon).
+
+### Installation
+1. Download \`$(basename "$DMG")\`, open it, and drag **RoMac.app** into **Applications**.
+2. Clear macOS Gatekeeper quarantine once (ad-hoc signed open-source build):
+   \`\`\`bash
+   xattr -cr /Applications/RoMac.app
+   \`\`\`
+3. Launch **RoMac** from Applications. *(Requires Roblox installed at \`/Applications/Roblox.app\`.)*
+
+### Support
+- Support RoMac development on [Buy Me a Coffee](https://buymeacoffee.com/nowbat)
+
+### Checksum
+- \`$(basename "$DMG")\` SHA-256: \`${SHA}\`
+EOF
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DMG" --clobber
+            gh release edit "$TAG" --notes "$NOTES" --latest
+          else
+            gh release create "$TAG" "$DMG" --title "RoMac ${TAG}" --notes "$NOTES" --latest
+          fi

@@ -1,6 +1,15 @@
 # RoMac — Roblox Account Manager for Mac
 
-A fast, pure-Rust macOS Roblox Account Manager built with `egui`/`eframe`, inspired by [ic3w0lf22's Roblox Account Manager](https://github.com/ic3w0lf22/Roblox-Account-Manager/releases/tag/3.7.2) and built natively for Apple Silicon macOS multi-instancing.
+[![Latest Release](https://img.shields.io/github/v/release/bat-tech/RoMac?label=Release&color=0A84FF)](https://github.com/bat-tech/RoMac/releases/latest)
+[![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1--M4)-25282E)](https://github.com/bat-tech/RoMac/releases/latest)
+[![CI](https://github.com/bat-tech/RoMac/actions/workflows/ci.yml/badge.svg)](https://github.com/bat-tech/RoMac/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-30D158)](LICENSE)
+[![Buy Me a Coffee](https://img.shields.io/badge/Support-Buy%20Me%20a%20Coffee-F5C542)](https://buymeacoffee.com/nowbat)
+
+**RoMac** is a free, open-source **Roblox Account Manager for macOS** (M1 / M2 / M3 / M4 Apple Silicon), built in pure Rust with `egui`/`eframe`. Designed as a fast, native macOS alternative to Windows Roblox Account Manager (RAM 3.7.2), RoMac lets you securely manage unlimited alt accounts and run **multiple Roblox instances simultaneously** using lightweight APFS copy-on-write app clones.
+
+**Website:** https://bat-tech.github.io/RoMac/  
+**Security Details:** [SECURITY.md](SECURITY.md)
 
 ## Screenshots
 
@@ -20,7 +29,7 @@ A fast, pure-Rust macOS Roblox Account Manager built with `egui`/`eframe`, inspi
 
 - **Per-Account Cloned `Roblox.app` Multi-Instance:**
   - Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox (<username>).app` (near-zero extra disk usage).
-  - Patches `Contents/Info.plist` with a unique `CFBundleIdentifier`, account-labeled `CFBundleDisplayName`, and `LSMultipleInstancesProhibited = false`, clears quarantine attributes, and applies an ad-hoc signature.
+  - Patches `Contents/Info.plist` with a unique `CFBundleIdentifier`, account-labeled `CFBundleDisplayName` (so each Dock icon shows the account's username), and `LSMultipleInstancesProhibited = false`, clears quarantine attributes, and applies an ad-hoc signature.
   - Automatically detects Roblox client updates via `CFBundleVersion` and rebuilds stale clones.
 - **Account Management & Encrypted Vault:**
   - **Browser Login:** Opens an isolated incognito `WKWebView` window (`--login-window`) and automatically captures `.ROBLOSECURITY`.
@@ -37,7 +46,7 @@ A fast, pure-Rust macOS Roblox Account Manager built with `egui`/`eframe`, inspi
 
 ## Installation (DMG Release)
 
-1. Download `RoMac-0.1.0-arm64.dmg` from the [GitHub Releases](https://github.com/bat-tech/RoMac/releases) page.
+1. Download the latest `RoMac-*-arm64.dmg` from [GitHub Releases](https://github.com/bat-tech/RoMac/releases/latest).
 2. Open the `.dmg` and drag **RoMac.app** into **Applications**.
 3. Because this open-source build is ad-hoc signed (without a paid Apple Developer ID), clear macOS Gatekeeper quarantine once before first launch:
    ```bash
@@ -46,6 +55,20 @@ A fast, pure-Rust macOS Roblox Account Manager built with `egui`/`eframe`, inspi
 4. Launch **RoMac** from Applications.
 
 *(Requires [Roblox](https://www.roblox.com/) installed at `/Applications/Roblox.app`.)*
+
+## FAQ
+
+### How do I run multiple Roblox accounts on Mac (M1/M2/M3/M4)?
+Add your accounts in RoMac (via **Browser Login** or **Import**), select the accounts you want to run, enter a Place ID, game URL, VIP server link, or Follow User target in the bottom launch bar, and click **Launch Selected**. RoMac automatically creates an isolated `Roblox (<username>).app` clone per account and launches each with its own single-use authentication ticket.
+
+### Is RoMac safe? Does it send my `.ROBLOSECURITY` cookie anywhere?
+Yes — RoMac is 100% open-source with zero telemetry or third-party servers. Your cookies are stored only on your Mac inside an `AES-256-GCM` encrypted `vault.enc` (`0600` permissions) protected by macOS Keychain or Argon2id Master Password. Network requests go strictly over HTTPS to `*.roblox.com` with redirects disabled. See [SECURITY.md](SECURITY.md) for full details.
+
+### Do cloned `Roblox (<username>).app` bundles take up extra disk space?
+No meaningful extra space on APFS-formatted Macs (all modern Macs). RoMac uses `cp -c -R` (APFS copy-on-write cloning), so cloned bundles share underlying read-only blocks with `/Applications/Roblox.app` and only use a few kilobytes for their patched `Info.plist`.
+
+### Why does macOS ask me to run `xattr -cr /Applications/RoMac.app` on first launch?
+Open-source apps distributed without a paid Apple Developer ID notarization trigger macOS Gatekeeper's `com.apple.quarantine` check when downloaded from a browser. Clearing the quarantine attribute once with `xattr -cr /Applications/RoMac.app` (or building from source yourself) allows macOS to launch it cleanly.
 
 ## Security Architecture
 
