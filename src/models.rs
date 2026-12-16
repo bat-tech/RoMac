@@ -208,6 +208,54 @@ pub enum SortMode {
     Status,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ServerListMode {
+    #[default]
+    Public,
+    Friends,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ServerSortOrder {
+    #[default]
+    Desc,
+    Asc,
+}
+
+impl ServerSortOrder {
+    pub fn api_value(self) -> &'static str {
+        match self {
+            Self::Desc => "Desc",
+            Self::Asc => "Asc",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desc => "Most Players",
+            Self::Asc => "Least Players",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicServerInfo {
+    pub id: String,
+    pub playing: u32,
+    pub max_players: u32,
+    pub fps: Option<f64>,
+    pub ping: Option<u32>,
+    pub friends: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct PublicServersPage {
+    pub place_id: u64,
+    pub servers: Vec<PublicServerInfo>,
+    pub next_page_cursor: Option<String>,
+    pub friend_map: std::collections::HashMap<String, Vec<String>>,
+}
+
 impl SortMode {
     pub fn all() -> &'static [SortMode] {
         &[

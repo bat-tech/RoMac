@@ -1,6 +1,6 @@
 [package]
 name = "romac"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 description = "RoMac — Roblox Account Manager for macOS with per-account APFS cloned multi-instance support"
 

@@ -765,6 +765,55 @@ impl RamMacApp {
                         }
                     }
                 }
+                WorkerEvent::PublicServersLoaded {
+                    place_id,
+                    mode,
+                    game_name,
+                    append,
+                    result,
+                } => {
+                    if self.games_state.servers_place_id != Some(place_id)
+                        || self.games_state.servers_mode != mode
+                    {
+                        continue;
+                    }
+                    self.games_state.loading_servers = false;
+                    match result {
+                        Ok(mut page) => {
+                            self.games_state.servers_place_id = Some(page.place_id);
+                            self.games_state.servers_loaded_mode = Some(mode);
+                            self.games_state.servers_next_cursor = page.next_page_cursor;
+                            if game_name.is_some() {
+                                self.games_state.servers_game_name = game_name;
+                            }
+                            if append {
+                                crate::roblox_api::merge_friend_names(
+                                    &mut page.servers,
+                                    &self.games_state.servers_friends_by_job,
+                                    false,
+                                );
+                                let existing: HashSet<String> = self
+                                    .games_state
+                                    .servers_list
+                                    .iter()
+                                    .map(|s| s.id.clone())
+                                    .collect();
+                                for srv in page.servers {
+                                    if !existing.contains(&srv.id) {
+                                        self.games_state.servers_list.push(srv);
+                                    }
+                                }
+                            } else {
+                                self.games_state.servers_friends_by_job = page.friend_map;
+                                self.games_state.servers_list = page.servers;
+                            }
+                            self.games_state.servers_error = None;
+                        }
+                        Err(e) => {
+                            self.games_state.servers_error = Some(e);
+                        }
+                    }
+                }
                 WorkerEvent::GameMetadataLoaded { game } => {
                     self.launch_bar.resolved_place_label =
                         Some((game.place_id, game.name.clone()));
@@ -825,6 +874,74 @@ impl RamMacApp {
             .filter(|a| self.accounts_state.selected_ids.contains(&a.id))
             .cloned()
             .collect()
+    }
+
+    fn request_public_servers(&mut self, place_input: &str, append: bool) {
+        let place_id = match crate::instance_manager::extract_place_id_from_input(place_input) {
+            Ok(pid) => pid,
+            Err(e) => {
+                self.games_state.servers_error = Some(e.to_string());
+                self.games_state.loading_servers = false;
+                return;
+            }
+        };
+
+        let target_acct = self
+            .games_state
+            .servers_friend_account_id
+            .as_ref()
+            .and_then(|id| {
+                self.accounts
+                    .iter()
+                    .find(|a| &a.id == id && a.cookie_valid && !a.cookie.trim().is_empty())
+            })
+            .or_else(|| {
+                self.accounts.iter().find(|a| {
+                    self.accounts_state.selected_ids.contains(&a.id)
+                        && a.cookie_valid
+                        && !a.cookie.trim().is_empty()
+                })
+            })
+            .or_else(|| {
+                self.accounts
+                    .iter()
+                    .find(|a| a.cookie_valid && !a.cookie.trim().is_empty())
+            });
+        let cookie = target_acct.map(|a| a.cookie.clone());
+        let user_id = target_acct.and_then(|a| a.numeric_id());
+
+        let cursor = if append {
+            self.games_state.servers_next_cursor.clone()
+        } else {
+            None
+        };
+
+        let mode = self.games_state.servers_mode;
+        if !append {
+            if self.games_state.servers_place_id != Some(place_id) {
+                self.games_state.servers_game_name = None;
+                self.games_state.servers_list.clear();
+                self.games_state.servers_friends_by_job.clear();
+            } else if self.games_state.servers_loaded_mode != Some(mode) {
+                self.games_state.servers_list.clear();
+                self.games_state.servers_friends_by_job.clear();
+            }
+            self.games_state.servers_place_id = Some(place_id);
+            self.games_state.servers_error = None;
+            self.games_state.servers_next_cursor = None;
+        }
+
+        self.games_state.loading_servers = true;
+        let _ = self.cmd_tx.send(UiCommand::FetchPublicServers {
+            place_id,
+            mode,
+            sort_order: self.games_state.servers_sort,
+            exclude_full: self.games_state.servers_exclude_full,
+            cursor,
+            append,
+            cookie,
+            user_id,
+        });
     }
 
     fn trigger_launch_accounts(&self, target_accounts: Vec<Account>) {
@@ -1228,6 +1345,15 @@ impl eframe::App for RamMacApp {
                             config: self.config.clone(),
                         });
                     }
+                    LaunchBarAction::OpenServers => {
+                        self.active_tab = MainTab::Games;
+                        self.games_state.sub_tab = crate::app_state::GamesSubTab::Servers;
+                        let input = self.launch_bar.place_input.trim().to_string();
+                        if !input.is_empty() {
+                            self.games_state.servers_place_input = input.clone();
+                            self.request_public_servers(&input, false);
+                        }
+                    }
                     LaunchBarAction::LaunchPlaceOrLink | LaunchBarAction::FollowUser => {
                         let selected = self.selected_accounts();
                         self.trigger_launch_accounts(selected);
@@ -1320,6 +1446,7 @@ impl eframe::App for RamMacApp {
                             &self.accounts,
                             &self.recent_games,
                             &self.pinned_games,
+                            self.accounts_state.selected_ids.len(),
                             &self.textures,
                             &self.cmd_tx,
                             &mut request_image,
@@ -1343,6 +1470,53 @@ impl eframe::App for RamMacApp {
                                 self.launch_bar.job_id_input.clear();
                                 let selected = self.selected_accounts();
                                 self.trigger_launch_accounts(selected);
+                            }
+                            GamesUiAction::BrowseServers(pid) => {
+                                self.active_tab = MainTab::Games;
+                                self.games_state.sub_tab = crate::app_state::GamesSubTab::Servers;
+                                let pid_str = pid.to_string();
+                                self.games_state.servers_place_input = pid_str.clone();
+                                self.request_public_servers(&pid_str, false);
+                            }
+                            GamesUiAction::LoadServers {
+                                place_input,
+                                append,
+                            } => {
+                                self.request_public_servers(&place_input, append);
+                            }
+                            GamesUiAction::UseServer { place_id, job_id } => {
+                                self.launch_bar.mode =
+                                    crate::app_state::LaunchBarMode::PlaceOrLink;
+                                self.launch_bar.place_input = place_id.to_string();
+                                self.launch_bar.job_id_input = job_id;
+                                let _ = self
+                                    .cmd_tx
+                                    .send(UiCommand::FetchGameMetadata { place_id });
+                                self.active_tab = MainTab::Accounts;
+                                self.push_toast(
+                                    "Filled server Job ID into launch bar.",
+                                    ToastLevel::Info,
+                                );
+                            }
+                            GamesUiAction::JoinServer { place_id, job_id } => {
+                                self.launch_bar.mode =
+                                    crate::app_state::LaunchBarMode::PlaceOrLink;
+                                self.launch_bar.place_input = place_id.to_string();
+                                self.launch_bar.job_id_input = job_id;
+                                let selected = self.selected_accounts();
+                                if selected.is_empty() {
+                                    self.active_tab = MainTab::Accounts;
+                                    self.push_toast(
+                                        "Server Job ID filled — select account(s) and click Launch Selected.",
+                                        ToastLevel::Info,
+                                    );
+                                } else {
+                                    self.trigger_launch_accounts(selected);
+                                }
+                            }
+                            GamesUiAction::CopyJobId(job_id) => {
+                                ctx.copy_text(job_id);
+                                self.push_toast("Copied server Job ID.", ToastLevel::Info);
                             }
                             GamesUiAction::TogglePin(mut game) => {
                                 if let Some(pos) = self

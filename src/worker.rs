@@ -885,6 +885,49 @@ pub fn spawn_worker(
                         emit(WorkerEvent::SearchGamesLoaded { result });
                     });
                 }
+                UiCommand::FetchPublicServers {
+                    place_id,
+                    mode,
+                    sort_order,
+                    exclude_full,
+                    cursor,
+                    append,
+                    cookie,
+                    user_id,
+                } => {
+                    let client = client.clone();
+                    let emit = emit.clone();
+                    tokio::spawn(async move {
+                        let res = client
+                            .fetch_servers(
+                                place_id,
+                                mode,
+                                sort_order,
+                                exclude_full,
+                                cursor.as_deref(),
+                                cookie.as_deref(),
+                                user_id,
+                            )
+                            .await
+                            .map_err(|e| e.to_string());
+                        let game_name = if !append && res.is_ok() {
+                            client
+                                .fetch_game_by_place_id(place_id)
+                                .await
+                                .ok()
+                                .map(|g| g.name)
+                        } else {
+                            None
+                        };
+                        emit(WorkerEvent::PublicServersLoaded {
+                            place_id,
+                            mode,
+                            game_name,
+                            append,
+                            result: res,
+                        });
+                    });
+                }
                 UiCommand::FetchGameMetadata { place_id } => {
                     let client = client.clone();
                     let emit = emit.clone();

@@ -1,4 +1,7 @@
-use crate::models::{GameInfo, PresenceInfo, PresenceType};
+use crate::models::{
+    GameInfo, PresenceInfo, PresenceType, PublicServerInfo, PublicServersPage, ServerListMode,
+    ServerSortOrder,
+};
 use anyhow::{anyhow, bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT};
 use reqwest::redirect::Policy;
@@ -568,7 +571,7 @@ impl RobloxClient {
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
-        if let Ok(place_id) = trimmed.parse::<u64>() {
+        if let Ok(place_id) = crate::instance_manager::extract_place_id_from_input(trimmed) {
             if let Ok(game) = self.fetch_game_by_place_id(place_id).await {
                 return Ok(vec![game]);
             }
@@ -645,6 +648,169 @@ impl RobloxClient {
         Ok(results)
     }
 
+    pub async fn fetch_online_friends_in_place(
+        &self,
+        user_id: u64,
+        place_id: u64,
+        cookie: &str,
+    ) -> Result<HashMap<String, Vec<String>>> {
+        let cookie_hv = validate_cookie_header(cookie)?;
+        let url = format!("https://friends.roblox.com/v1/users/{user_id}/friends/online");
+        let resp = self.http.get(&url).header(COOKIE, cookie_hv).send().await?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let txt = sanitize_error_snippet(&resp.text().await.unwrap_or_default());
+            bail!("Failed to fetch online friends (HTTP {status}): {txt}");
+        }
+        let json: serde_json::Value = resp.json().await.context("Invalid online friends JSON")?;
+        parse_online_friends_in_place_json(place_id, json)
+    }
+
+    pub async fn fetch_servers(
+        &self,
+        place_id: u64,
+        mode: ServerListMode,
+        sort_order: ServerSortOrder,
+        exclude_full: bool,
+        cursor: Option<&str>,
+        cookie: Option<&str>,
+        user_id: Option<u64>,
+    ) -> Result<PublicServersPage> {
+        let server_kind = match mode {
+            ServerListMode::Public => "Public",
+            ServerListMode::Friends => "Friend",
+        };
+        let mut url = format!(
+            "https://games.roblox.com/v1/games/{place_id}/servers/{server_kind}?sortOrder={}&limit=100",
+            sort_order.api_value()
+        );
+        if mode == ServerListMode::Public {
+            url.push_str(&format!("&excludeFullGames={exclude_full}"));
+        }
+        if let Some(c) = cursor.map(str::trim).filter(|c| !c.is_empty()) {
+            if c.chars().any(|ch| ch.is_control()) {
+                bail!("Invalid server pagination cursor");
+            }
+            url.push_str("&cursor=");
+            url.push_str(&urlencoding::encode(c));
+        }
+
+        let cookie_str = cookie.map(str::trim).filter(|c| !c.is_empty());
+        if mode == ServerListMode::Friends && cookie_str.is_none() {
+            bail!("Add a valid Roblox account first to view servers with friends.");
+        }
+        let cookie_hv = match cookie_str {
+            Some(c) => Some(validate_cookie_header(c)?),
+            None => None,
+        };
+
+        let send_req = |with_cookie: Option<&HeaderValue>| {
+            let mut req = self.http.get(&url);
+            if let Some(hv) = with_cookie {
+                req = req.header(COOKIE, hv.clone());
+            }
+            req.send()
+        };
+
+        match mode {
+            ServerListMode::Public => {
+                let mut resp = send_req(cookie_hv.as_ref()).await?;
+                if resp.status() == StatusCode::UNAUTHORIZED && cookie_hv.is_some() {
+                    resp = send_req(None).await?;
+                }
+                let status = resp.status();
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    bail!(
+                        "Roblox rate-limited server list requests. Wait a few seconds and try again."
+                    );
+                }
+                if !status.is_success() {
+                    let txt = sanitize_error_snippet(&resp.text().await.unwrap_or_default());
+                    bail!("Failed to load servers for place {place_id} (HTTP {status}): {txt}");
+                }
+                let json: serde_json::Value =
+                    resp.json().await.context("Invalid server list JSON")?;
+                let mut page = parse_public_servers_json(place_id, json)?;
+
+                if cursor.is_none() {
+                    if let (Some(uid), Some(c)) = (user_id, cookie_str) {
+                        let friend_map = self
+                            .fetch_online_friends_in_place(uid, place_id, c)
+                            .await
+                            .unwrap_or_default();
+                        merge_friend_names(&mut page.servers, &friend_map, false);
+                        page.friend_map = friend_map;
+                    }
+                }
+                Ok(page)
+            }
+            ServerListMode::Friends => {
+                let c = cookie_str.expect("checked above");
+                let resp = send_req(cookie_hv.as_ref()).await?;
+                let status = resp.status();
+                if status == StatusCode::UNAUTHORIZED {
+                    bail!("Account cookie expired or unauthorized. Re-validate or refresh cookie.");
+                }
+                if status == StatusCode::TOO_MANY_REQUESTS {
+                    bail!(
+                        "Roblox rate-limited server list requests. Wait a few seconds and try again."
+                    );
+                }
+
+                let mut page_opt: Option<PublicServersPage> = None;
+                let mut primary_err: Option<anyhow::Error> = None;
+                if status.is_success() {
+                    let json: serde_json::Value =
+                        resp.json().await.context("Invalid friend server list JSON")?;
+                    page_opt = Some(parse_public_servers_json(place_id, json)?);
+                } else {
+                    let txt = sanitize_error_snippet(&resp.text().await.unwrap_or_default());
+                    primary_err = Some(anyhow!(
+                        "Failed to load friend servers for place {place_id} (HTTP {status}): {txt}"
+                    ));
+                }
+
+                let friend_map = if cursor.is_none() {
+                    if let Some(uid) = user_id {
+                        self.fetch_online_friends_in_place(uid, place_id, c)
+                            .await
+                            .unwrap_or_default()
+                    } else {
+                        HashMap::new()
+                    }
+                } else {
+                    HashMap::new()
+                };
+
+                let mut page = match page_opt {
+                    Some(p) => p,
+                    None => {
+                        if cursor.is_none() && !friend_map.is_empty() {
+                            PublicServersPage {
+                                place_id,
+                                servers: Vec::new(),
+                                next_page_cursor: None,
+                                friend_map: HashMap::new(),
+                            }
+                        } else {
+                            return Err(primary_err.unwrap_or_else(|| {
+                                anyhow!("Failed to load friend servers for place {place_id}")
+                            }));
+                        }
+                    }
+                };
+
+                merge_friend_names(&mut page.servers, &friend_map, cursor.is_none());
+                if exclude_full {
+                    page.servers
+                        .retain(|s| !(s.max_players > 0 && s.playing >= s.max_players));
+                }
+                page.friend_map = friend_map;
+                Ok(page)
+            }
+        }
+    }
+
     pub async fn download_image_bytes(&self, raw_url: &str) -> Result<Vec<u8>> {
         let url = validate_roblox_image_url(raw_url)?;
         let mut resp = self.http.get(url).send().await?;
@@ -668,6 +834,193 @@ impl RobloxClient {
     }
 }
 
+fn clean_friend_label(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+fn push_unique_friend(list: &mut Vec<String>, candidate: &str) {
+    let clean = clean_friend_label(candidate);
+    if clean.is_empty() {
+        return;
+    }
+    if !list.iter().any(|n| n.eq_ignore_ascii_case(&clean)) {
+        list.push(clean);
+    }
+}
+
+fn is_valid_job_id(job_id: &str) -> bool {
+    !job_id.is_empty()
+        && job_id.len() <= 128
+        && job_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+fn parse_public_servers_json(place_id: u64, raw: serde_json::Value) -> Result<PublicServersPage> {
+    #[derive(Deserialize)]
+    struct ServersResp {
+        #[serde(default, rename = "nextPageCursor")]
+        next_page_cursor: Option<String>,
+        #[serde(default)]
+        data: Vec<ServerEntry>,
+    }
+    #[derive(Deserialize)]
+    struct ServerPlayerEntry {
+        #[serde(default, alias = "username")]
+        name: String,
+        #[serde(default, rename = "displayName")]
+        display_name: String,
+    }
+    #[derive(Deserialize)]
+    struct ServerEntry {
+        id: String,
+        #[serde(default)]
+        playing: u32,
+        #[serde(default, rename = "maxPlayers")]
+        max_players: u32,
+        #[serde(default)]
+        fps: Option<f64>,
+        #[serde(default)]
+        ping: Option<f64>,
+        #[serde(default)]
+        players: Vec<ServerPlayerEntry>,
+    }
+
+    let parsed: ServersResp = serde_json::from_value(raw).context("Unexpected server list JSON")?;
+    let servers = parsed
+        .data
+        .into_iter()
+        .filter(|s| is_valid_job_id(&s.id))
+        .map(|s| {
+            let mut friends = Vec::new();
+            for p in s.players {
+                let label = if !p.name.trim().is_empty() {
+                    &p.name
+                } else {
+                    &p.display_name
+                };
+                push_unique_friend(&mut friends, label);
+            }
+            PublicServerInfo {
+                id: s.id,
+                playing: s.playing,
+                max_players: s.max_players,
+                fps: s.fps.filter(|v| v.is_finite() && *v >= 0.0),
+                ping: s
+                    .ping
+                    .filter(|v| v.is_finite() && *v >= 0.0)
+                    .map(|v| v.round() as u32),
+                friends,
+            }
+        })
+        .collect();
+
+    Ok(PublicServersPage {
+        place_id,
+        servers,
+        next_page_cursor: parsed.next_page_cursor.filter(|c| !c.trim().is_empty()),
+        friend_map: HashMap::new(),
+    })
+}
+
+fn parse_online_friends_in_place_json(
+    place_id: u64,
+    raw: serde_json::Value,
+) -> Result<HashMap<String, Vec<String>>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let Some(entries) = raw.get("data").and_then(|v| v.as_array()) else {
+        return Ok(map);
+    };
+
+    for entry in entries {
+        let name = entry
+            .get("username")
+            .or_else(|| entry.get("name"))
+            .or_else(|| entry.get("displayName"))
+            .and_then(|v| v.as_str())
+            .map(clean_friend_label)
+            .unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+
+        let Some(presence) = entry.get("userPresence") else {
+            continue;
+        };
+
+        if let Some(pt) = presence
+            .get("userPresenceType")
+            .or_else(|| presence.get("UserPresenceType"))
+        {
+            let in_game = pt.as_u64() == Some(2) || pt.as_str() == Some("InGame");
+            if !in_game {
+                continue;
+            }
+        }
+
+        let entry_place = presence
+            .get("placeId")
+            .or_else(|| presence.get("PlaceId"))
+            .and_then(|v| v.as_u64());
+        if entry_place != Some(place_id) {
+            continue;
+        }
+
+        let Some(job_id) = presence
+            .get("gameId")
+            .or_else(|| presence.get("GameId"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if !is_valid_job_id(job_id) {
+            continue;
+        }
+
+        let bucket = map.entry(job_id.to_string()).or_default();
+        push_unique_friend(bucket, &name);
+    }
+
+    Ok(map)
+}
+
+pub fn merge_friend_names(
+    servers: &mut Vec<PublicServerInfo>,
+    friend_map: &HashMap<String, Vec<String>>,
+    include_missing_servers: bool,
+) {
+    for srv in servers.iter_mut() {
+        if let Some(names) = friend_map.get(&srv.id) {
+            for name in names {
+                push_unique_friend(&mut srv.friends, name);
+            }
+        }
+    }
+
+    if include_missing_servers {
+        let mut extras: Vec<(&String, &Vec<String>)> = friend_map
+            .iter()
+            .filter(|(job_id, _)| !servers.iter().any(|s| s.id == **job_id))
+            .collect();
+        extras.sort_by(|a, b| a.0.cmp(b.0));
+        for (job_id, names) in extras {
+            servers.push(PublicServerInfo {
+                id: job_id.clone(),
+                playing: 0,
+                max_players: 0,
+                fps: None,
+                ping: None,
+                friends: names.clone(),
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -688,5 +1041,129 @@ mod tests {
         assert!(validate_cookie_header("abc\r\nX-Injected: 1").is_err());
         assert!(validate_cookie_header("abc\0def").is_err());
         assert!(validate_cookie_header("   ").is_err());
+    }
+
+    #[test]
+    fn parse_public_servers_json_handles_metrics_cursor_and_invalid_ids() {
+        let payload = serde_json::json!({
+            "previousPageCursor": null,
+            "nextPageCursor": "cursor-next-123",
+            "data": [
+                {
+                    "id": "12345678-1234-5678-abcd-123456789abc",
+                    "maxPlayers": 20,
+                    "playing": 12,
+                    "fps": 59.87,
+                    "ping": 44.6
+                },
+                {
+                    "id": "server_valid_2",
+                    "maxPlayers": 10,
+                    "playing": 3
+                },
+                {
+                    "id": "bad+job&id",
+                    "maxPlayers": 10,
+                    "playing": 1
+                },
+                {
+                    "id": "",
+                    "maxPlayers": 10,
+                    "playing": 1
+                }
+            ]
+        });
+
+        let page = parse_public_servers_json(15588442388, payload).unwrap();
+        assert_eq!(page.place_id, 15588442388);
+        assert_eq!(page.next_page_cursor.as_deref(), Some("cursor-next-123"));
+        assert_eq!(page.servers.len(), 2);
+        assert_eq!(page.servers[0].id, "12345678-1234-5678-abcd-123456789abc");
+        assert_eq!(page.servers[0].playing, 12);
+        assert_eq!(page.servers[0].max_players, 20);
+        assert_eq!(page.servers[0].ping, Some(45));
+        assert!((page.servers[0].fps.unwrap() - 59.87).abs() < 0.001);
+        assert_eq!(page.servers[1].id, "server_valid_2");
+        assert_eq!(page.servers[1].ping, None);
+        assert_eq!(page.servers[1].fps, None);
+    }
+
+    #[test]
+    fn parse_online_friends_and_merge_servers() {
+        let payload = serde_json::json!({
+            "data": [
+                {
+                    "id": 101,
+                    "username": "FriendAlpha",
+                    "displayName": "Alpha",
+                    "userPresence": {
+                        "userPresenceType": 2,
+                        "placeId": 15588442388u64,
+                        "gameId": "job-shared-1"
+                    }
+                },
+                {
+                    "id": 102,
+                    "name": "FriendBeta",
+                    "userPresence": {
+                        "userPresenceType": "InGame",
+                        "placeId": 15588442388u64,
+                        "gameId": "job-shared-1"
+                    }
+                },
+                {
+                    "id": 103,
+                    "username": "OtherGameFriend",
+                    "userPresence": {
+                        "userPresenceType": 2,
+                        "placeId": 999999,
+                        "gameId": "job-other-place"
+                    }
+                },
+                {
+                    "id": 104,
+                    "username": "FriendGamma",
+                    "userPresence": {
+                        "userPresenceType": 2,
+                        "placeId": 15588442388u64,
+                        "gameId": "job-only-in-presence"
+                    }
+                }
+            ]
+        });
+
+        let map = parse_online_friends_in_place_json(15588442388, payload).unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(
+            map.get("job-shared-1").unwrap(),
+            &vec!["FriendAlpha".to_string(), "FriendBeta".to_string()]
+        );
+        assert_eq!(
+            map.get("job-only-in-presence").unwrap(),
+            &vec!["FriendGamma".to_string()]
+        );
+
+        let mut servers = vec![PublicServerInfo {
+            id: "job-shared-1".into(),
+            playing: 10,
+            max_players: 20,
+            fps: Some(60.0),
+            ping: Some(40),
+            friends: vec!["friendalpha".into()],
+        }];
+
+        // Public mode: merges without adding missing entries
+        merge_friend_names(&mut servers, &map, false);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(
+            servers[0].friends,
+            vec!["friendalpha".to_string(), "FriendBeta".to_string()]
+        );
+
+        // Friends mode: includes missing friend server from presence
+        merge_friend_names(&mut servers, &map, true);
+        assert_eq!(servers.len(), 2);
+        assert_eq!(servers[1].id, "job-only-in-presence");
+        assert_eq!(servers[1].friends, vec!["FriendGamma".to_string()]);
     }
 }

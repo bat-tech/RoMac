@@ -1,6 +1,8 @@
 use crate::app_state::{LaunchBarMode, ToastLevel, ToastMessage};
 use crate::models::Account;
-use crate::ui::theme::{primary_button, segmented_tab_button, styled_text_edit, ThemeColors};
+use crate::ui::theme::{
+    primary_button, secondary_button, segmented_tab_button, styled_text_edit, ThemeColors,
+};
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
 
 pub struct LaunchBarState {
@@ -29,6 +31,7 @@ pub enum LaunchBarAction {
     None,
     LaunchPlaceOrLink,
     OpenBaseRoblox,
+    OpenServers,
     FollowUser,
 }
 
@@ -104,9 +107,11 @@ pub fn render_launch_bar(
                             )
                         };
                         let btn_reserve = 165.0;
-                        let job_w = 190.0;
+                        let servers_w = 74.0;
+                        let job_w = 155.0;
                         let place_w =
-                            (ui.available_width() - btn_reserve - job_w - 24.0).max(180.0);
+                            (ui.available_width() - btn_reserve - servers_w - job_w - 32.0)
+                                .max(160.0);
 
                         let place_resp = ui.add(styled_text_edit(
                             &mut state.place_input,
@@ -122,6 +127,13 @@ pub fn render_launch_bar(
                             job_w,
                             "Job ID (optional)",
                         ));
+
+                        if secondary_button(ui, t, "Servers", true)
+                            .on_hover_text("Browse public servers for this Place ID or game link")
+                            .clicked()
+                        {
+                            action = LaunchBarAction::OpenServers;
+                        }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if primary_button(ui, t, &btn_label, true)

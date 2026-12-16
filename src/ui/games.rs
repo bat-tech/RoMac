@@ -1,10 +1,11 @@
 use crate::app_state::{GamesSubTab, UiCommand};
-use crate::models::{Account, GameInfo};
+use crate::models::{Account, GameInfo, PublicServerInfo, ServerListMode, ServerSortOrder};
 use crate::ui::theme::{
-    card_frame, primary_button, secondary_button, segmented_tab_button, styled_text_edit,
-    ThemeColors,
+    card_frame, primary_button, secondary_button, segmented_tab_button, status_pill,
+    styled_text_edit, ThemeColors,
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
+use egui_extras::{Column, TableBuilder};
 use std::collections::HashMap;
 
 pub struct GamesViewState {
@@ -16,6 +17,20 @@ pub struct GamesViewState {
     pub loading_favorites: bool,
     pub loading_search: bool,
     pub error_message: Option<String>,
+    pub servers_place_input: String,
+    pub servers_place_id: Option<u64>,
+    pub servers_loaded_mode: Option<ServerListMode>,
+    pub servers_game_name: Option<String>,
+    pub servers_mode: ServerListMode,
+    pub servers_friend_account_id: Option<String>,
+    pub servers_sort: ServerSortOrder,
+    pub servers_exclude_full: bool,
+    pub servers_filter_query: String,
+    pub servers_list: Vec<PublicServerInfo>,
+    pub servers_friends_by_job: HashMap<String, Vec<String>>,
+    pub servers_next_cursor: Option<String>,
+    pub loading_servers: bool,
+    pub servers_error: Option<String>,
 }
 
 impl Default for GamesViewState {
@@ -29,6 +44,20 @@ impl Default for GamesViewState {
             loading_favorites: false,
             loading_search: false,
             error_message: None,
+            servers_place_input: String::new(),
+            servers_place_id: None,
+            servers_loaded_mode: None,
+            servers_game_name: None,
+            servers_mode: ServerListMode::Public,
+            servers_friend_account_id: None,
+            servers_sort: ServerSortOrder::Desc,
+            servers_exclude_full: true,
+            servers_filter_query: String::new(),
+            servers_list: Vec::new(),
+            servers_friends_by_job: HashMap::new(),
+            servers_next_cursor: None,
+            loading_servers: false,
+            servers_error: None,
         }
     }
 }
@@ -37,6 +66,11 @@ pub enum GamesUiAction {
     None,
     UsePlaceId(u64),
     LaunchPlaceNow(u64),
+    BrowseServers(u64),
+    LoadServers { place_input: String, append: bool },
+    UseServer { place_id: u64, job_id: String },
+    JoinServer { place_id: u64, job_id: String },
+    CopyJobId(String),
     TogglePin(GameInfo),
     RemoveRecent(u64),
 }
@@ -49,6 +83,7 @@ pub fn render_games_tab(
     accounts: &[Account],
     recent_games: &[GameInfo],
     pinned_games: &[GameInfo],
+    selected_count: usize,
     textures: &HashMap<String, egui::TextureHandle>,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
     request_image: &mut dyn FnMut(&str),
@@ -57,7 +92,7 @@ pub fn render_games_tab(
 
     // Centered segmented sub-tab control
     ui.vertical_centered(|ui| {
-        ui.allocate_ui(egui::vec2(362.0, 30.0), |ui| {
+        ui.allocate_ui(egui::vec2(384.0, 30.0), |ui| {
             Frame::new()
                 .fill(t.input)
                 .stroke(Stroke::new(1.0_f32, t.border))
@@ -71,7 +106,7 @@ pub fn render_games_tab(
                             t,
                             state.sub_tab == GamesSubTab::Recent,
                             "Recent & Pinned",
-                            124.0,
+                            118.0,
                         )
                         .clicked()
                         {
@@ -82,7 +117,7 @@ pub fn render_games_tab(
                             t,
                             state.sub_tab == GamesSubTab::Favorites,
                             "Favorites",
-                            96.0,
+                            86.0,
                         )
                         .clicked()
                         {
@@ -92,12 +127,23 @@ pub fn render_games_tab(
                             ui,
                             t,
                             state.sub_tab == GamesSubTab::Search,
-                            "Search / Place ID",
-                            130.0,
+                            "Search",
+                            82.0,
                         )
                         .clicked()
                         {
                             state.sub_tab = GamesSubTab::Search;
+                        }
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.sub_tab == GamesSubTab::Servers,
+                            "Servers",
+                            86.0,
+                        )
+                        .clicked()
+                        {
+                            state.sub_tab = GamesSubTab::Servers;
                         }
                     });
                 });
@@ -274,7 +320,7 @@ pub fn render_games_tab(
                     let resp = ui.add(styled_text_edit(
                         &mut state.search_query,
                         search_w,
-                        "Search experience name or enter Place ID...",
+                        "Search experience name or enter Place ID / URL...",
                     ));
                     let enter_pressed =
                         resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -330,7 +376,453 @@ pub fn render_games_tab(
                     });
             }
         }
+        GamesSubTab::Servers => {
+            action = render_servers_sub_tab(ui, t, state, accounts, selected_count);
+        }
     }
+
+    action
+}
+
+fn render_servers_sub_tab(
+    ui: &mut Ui,
+    t: &ThemeColors,
+    state: &mut GamesViewState,
+    accounts: &[Account],
+    selected_count: usize,
+) -> GamesUiAction {
+    let mut action = GamesUiAction::None;
+
+    let friend_acct_valid = state
+        .servers_friend_account_id
+        .as_ref()
+        .is_some_and(|id| accounts.iter().any(|a| &a.id == id));
+    if !friend_acct_valid {
+        state.servers_friend_account_id = accounts
+            .iter()
+            .find(|a| a.cookie_valid && !a.cookie.trim().is_empty())
+            .or_else(|| accounts.first())
+            .map(|a| a.id.clone());
+    }
+
+    // Row 1: Place ID / game URL bar
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 32.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let spinner_w = if state.loading_servers { 26.0 } else { 0.0 };
+            let input_w = (ui.available_width() - 134.0 - spinner_w).max(200.0);
+            let resp = ui.add(styled_text_edit(
+                &mut state.servers_place_input,
+                input_w,
+                "Paste Place ID or Roblox game link (e.g. https://www.roblox.com/games/15588442388/...)",
+            ));
+            let enter_pressed =
+                resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let can_load =
+                !state.loading_servers && !state.servers_place_input.trim().is_empty();
+            if (primary_button(ui, t, "Load Servers", can_load).clicked() || enter_pressed)
+                && can_load
+            {
+                action = GamesUiAction::LoadServers {
+                    place_input: state.servers_place_input.clone(),
+                    append: false,
+                };
+            }
+            if state.loading_servers {
+                ui.spinner();
+            }
+        },
+    );
+
+    ui.add_space(4.0);
+
+    // Row 2: Mode (Public | Friends), Sort / Account, Exclude Full, Filter, Refresh / Load More
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 30.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            let prev_mode = state.servers_mode;
+            Frame::new()
+                .fill(t.input)
+                .stroke(Stroke::new(1.0_f32, t.border))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::same(2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.servers_mode == ServerListMode::Public,
+                            "Public",
+                            60.0,
+                        )
+                        .clicked()
+                        {
+                            state.servers_mode = ServerListMode::Public;
+                        }
+                        if segmented_tab_button(
+                            ui,
+                            t,
+                            state.servers_mode == ServerListMode::Friends,
+                            "Friends",
+                            60.0,
+                        )
+                        .clicked()
+                        {
+                            state.servers_mode = ServerListMode::Friends;
+                        }
+                    });
+                });
+
+            let mut should_reload =
+                state.servers_mode != prev_mode && state.servers_place_id.is_some();
+
+            match state.servers_mode {
+                ServerListMode::Public => {
+                    let prev_sort = state.servers_sort;
+                    egui::ComboBox::from_id_salt("servers_sort_combo")
+                        .selected_text(format!("Sort: {}", state.servers_sort.label()))
+                        .height(28.0)
+                        .width(138.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut state.servers_sort,
+                                ServerSortOrder::Desc,
+                                ServerSortOrder::Desc.label(),
+                            );
+                            ui.selectable_value(
+                                &mut state.servers_sort,
+                                ServerSortOrder::Asc,
+                                ServerSortOrder::Asc.label(),
+                            );
+                        });
+                    if state.servers_sort != prev_sort
+                        && state.servers_place_id.is_some()
+                        && !state.loading_servers
+                    {
+                        should_reload = true;
+                    }
+
+                    if ui
+                        .checkbox(&mut state.servers_exclude_full, "Exclude Full")
+                        .changed()
+                        && state.servers_place_id.is_some()
+                        && !state.loading_servers
+                    {
+                        should_reload = true;
+                    }
+
+                    ui.add(styled_text_edit(
+                        &mut state.servers_filter_query,
+                        140.0,
+                        "Filter Job ID / friend...",
+                    ));
+                }
+                ServerListMode::Friends => {
+                    if !accounts.is_empty() {
+                        let prev_acct = state.servers_friend_account_id.clone();
+                        let selected_name = accounts
+                            .iter()
+                            .find(|a| Some(&a.id) == state.servers_friend_account_id.as_ref())
+                            .map(|a| a.username.as_str())
+                            .unwrap_or("Account...");
+                        egui::ComboBox::from_id_salt("servers_friend_acct_combo")
+                            .selected_text(format!("Friends: {selected_name}"))
+                            .height(28.0)
+                            .width(150.0)
+                            .show_ui(ui, |ui| {
+                                for acct in accounts {
+                                    ui.selectable_value(
+                                        &mut state.servers_friend_account_id,
+                                        Some(acct.id.clone()),
+                                        &acct.username,
+                                    );
+                                }
+                            });
+                        if state.servers_friend_account_id != prev_acct
+                            && state.servers_place_id.is_some()
+                            && !state.loading_servers
+                        {
+                            should_reload = true;
+                        }
+                    }
+
+                    ui.add(styled_text_edit(
+                        &mut state.servers_filter_query,
+                        160.0,
+                        "Filter friend / Job ID...",
+                    ));
+                }
+            }
+
+            if should_reload {
+                action = GamesUiAction::LoadServers {
+                    place_input: state.servers_place_input.clone(),
+                    append: false,
+                };
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if secondary_button(
+                    ui,
+                    t,
+                    "Load More",
+                    state.servers_next_cursor.is_some() && !state.loading_servers,
+                )
+                .clicked()
+                {
+                    action = GamesUiAction::LoadServers {
+                        place_input: state.servers_place_input.clone(),
+                        append: true,
+                    };
+                }
+                if secondary_button(
+                    ui,
+                    t,
+                    "Refresh",
+                    state.servers_place_id.is_some() && !state.loading_servers,
+                )
+                .clicked()
+                {
+                    action = GamesUiAction::LoadServers {
+                        place_input: state.servers_place_input.clone(),
+                        append: false,
+                    };
+                }
+                if !state.servers_list.is_empty() {
+                    status_pill(
+                        ui,
+                        &format!("{} servers", state.servers_list.len()),
+                        t.text_secondary,
+                        t.chrome,
+                    );
+                }
+            });
+        },
+    );
+
+    if let Some(pid) = state.servers_place_id {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            let label = match &state.servers_game_name {
+                Some(name) if !name.trim().is_empty() => format!("{name}  ·  Place {pid}"),
+                _ => format!("Place {pid}"),
+            };
+            ui.label(RichText::new(label).small().strong().color(t.text_primary));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if selected_count > 0 {
+                    ui.label(
+                        RichText::new(format!("{selected_count} account(s) selected for Join"))
+                            .small()
+                            .color(t.accent),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("Select accounts on Accounts tab to join directly")
+                            .small()
+                            .color(t.text_muted),
+                    );
+                }
+            });
+        });
+    }
+
+    if let Some(err) = &state.servers_error {
+        ui.add_space(4.0);
+        ui.label(RichText::new(err).small().color(t.danger));
+    }
+
+    ui.add_space(6.0);
+
+    let filter = state.servers_filter_query.trim().to_ascii_lowercase();
+    let filtered: Vec<&PublicServerInfo> = state
+        .servers_list
+        .iter()
+        .filter(|s| {
+            filter.is_empty()
+                || s.id.to_ascii_lowercase().contains(&filter)
+                || s.friends
+                    .iter()
+                    .any(|f| f.to_ascii_lowercase().contains(&filter))
+        })
+        .collect();
+
+    if state.servers_place_id.is_none() && !state.loading_servers {
+        render_centered_empty_games(
+            ui,
+            t,
+            "Browse Public & Friend Servers",
+            "Paste a Place ID or Roblox game link above (including sub-places like Pro Trading Plaza) to list active servers.",
+        );
+        return action;
+    }
+
+    if filtered.is_empty() && !state.loading_servers {
+        let (empty_title, empty_sub) = match state.servers_mode {
+            ServerListMode::Public => (
+                "No Public Servers Found",
+                "No matching active servers were returned. Try unchecking Exclude Full, clearing the filter, or refreshing.",
+            ),
+            ServerListMode::Friends => (
+                "No Friends in This Place",
+                "None of this account's online friends are currently in this place (or their join privacy hides their server).",
+            ),
+        };
+        render_centered_empty_games(ui, t, empty_title, empty_sub);
+        return action;
+    }
+
+    let place_id = state.servers_place_id.unwrap_or(0);
+    let row_height = if filtered.iter().any(|s| !s.friends.is_empty()) {
+        44.0
+    } else {
+        40.0
+    };
+
+    TableBuilder::new(ui)
+        .striped(true)
+        .resizable(false)
+        .cell_layout(Layout::left_to_right(Align::Center))
+        .column(Column::exact(112.0)) // Players
+        .column(Column::exact(84.0)) // Ping
+        .column(Column::exact(76.0)) // FPS
+        .column(Column::remainder().at_least(210.0)) // Server / Job ID
+        .column(Column::exact(190.0)) // Actions
+        .header(28.0, |mut header| {
+            header.col(|ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("Players").small().color(t.text_secondary));
+                });
+            });
+            header.col(|ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("Ping").small().color(t.text_secondary));
+                });
+            });
+            header.col(|ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.label(RichText::new("FPS").small().color(t.text_secondary));
+                });
+            });
+            header.col(|ui| {
+                ui.label(RichText::new("Server / Job ID").small().color(t.text_secondary));
+            });
+            header.col(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.label(RichText::new("Actions").small().color(t.text_secondary));
+                });
+            });
+        })
+        .body(|body| {
+            body.rows(row_height, filtered.len(), |mut row| {
+                let srv = filtered[row.index()];
+
+                row.col(|ui| {
+                    ui.centered_and_justified(|ui| {
+                        if srv.max_players == 0 && srv.playing == 0 && !srv.friends.is_empty() {
+                            status_pill(
+                                ui,
+                                "In Game",
+                                t.accent,
+                                t.accent.gamma_multiply(0.14),
+                            );
+                        } else {
+                            let color = if srv.max_players > 0 && srv.playing >= srv.max_players {
+                                t.danger
+                            } else if srv.max_players > 0 && srv.playing * 10 >= srv.max_players * 8
+                            {
+                                t.warning
+                            } else {
+                                t.success
+                            };
+                            status_pill(
+                                ui,
+                                &format!("{} / {}", srv.playing, srv.max_players),
+                                color,
+                                color.gamma_multiply(0.14),
+                            );
+                        }
+                    });
+                });
+
+                row.col(|ui| {
+                    ui.centered_and_justified(|ui| {
+                        let txt = srv
+                            .ping
+                            .map(|p| format!("{p} ms"))
+                            .unwrap_or_else(|| "—".to_string());
+                        ui.label(RichText::new(txt).color(t.text_secondary));
+                    });
+                });
+
+                row.col(|ui| {
+                    ui.centered_and_justified(|ui| {
+                        let txt = srv
+                            .fps
+                            .map(|f| format!("{f:.1}"))
+                            .unwrap_or_else(|| "—".to_string());
+                        ui.label(RichText::new(txt).color(t.text_secondary));
+                    });
+                });
+
+                row.col(|ui| {
+                    if srv.friends.is_empty() {
+                        ui.label(RichText::new(&srv.id).monospace().small());
+                    } else {
+                        let shown: Vec<&str> = srv.friends.iter().take(3).map(|s| s.as_str()).collect();
+                        let extra = srv.friends.len().saturating_sub(3);
+                        let badge = if extra > 0 {
+                            format!("Friends: {} +{extra}", shown.join(", "))
+                        } else {
+                            format!("Friends: {}", shown.join(", "))
+                        };
+                        let full_friends = srv.friends.join(", ");
+                        ui.allocate_ui_with_layout(
+                            egui::vec2(ui.available_width(), 34.0),
+                            Layout::top_down(Align::LEFT),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                status_pill(
+                                    ui,
+                                    &badge,
+                                    t.accent,
+                                    t.accent.gamma_multiply(0.14),
+                                )
+                                .on_hover_text(full_friends);
+                                ui.label(
+                                    RichText::new(&srv.id)
+                                        .monospace()
+                                        .small()
+                                        .color(t.text_muted),
+                                );
+                            },
+                        );
+                    }
+                });
+
+                row.col(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if primary_button(ui, t, "Join", place_id > 0).clicked() {
+                            action = GamesUiAction::JoinServer {
+                                place_id,
+                                job_id: srv.id.clone(),
+                            };
+                        }
+                        if secondary_button(ui, t, "Use", place_id > 0).clicked() {
+                            action = GamesUiAction::UseServer {
+                                place_id,
+                                job_id: srv.id.clone(),
+                            };
+                        }
+                        if secondary_button(ui, t, "Copy", true).clicked() {
+                            action = GamesUiAction::CopyJobId(srv.id.clone());
+                        }
+                    });
+                });
+            });
+        });
 
     action
 }
@@ -399,6 +891,9 @@ fn render_game_row(
                     }
                     if secondary_button(ui, t, "Use ID", true).clicked() {
                         result = Some(GamesUiAction::UsePlaceId(game.place_id));
+                    }
+                    if secondary_button(ui, t, "Servers", true).clicked() {
+                        result = Some(GamesUiAction::BrowseServers(game.place_id));
                     }
                     let pin_label = if is_pinned { "Unpin" } else { "Pin" };
                     if secondary_button(ui, t, pin_label, true).clicked() {

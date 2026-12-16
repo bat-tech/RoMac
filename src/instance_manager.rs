@@ -237,6 +237,21 @@ pub fn parse_launch_input(input: &str, job_id_override: &str) -> Result<ParsedIn
     Ok(ParsedInput::Ready(LaunchTarget::Place { place_id }))
 }
 
+pub fn extract_place_id_from_input(input: &str) -> Result<u64> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        bail!("Enter a Place ID or Roblox game URL (e.g. https://www.roblox.com/games/15588442388/...)");
+    }
+    match parse_launch_input(trimmed, "")? {
+        ParsedInput::Ready(target) => target.place_id().ok_or_else(|| {
+            anyhow!("Enter a numeric Place ID or a roblox.com/games/<placeId> URL")
+        }),
+        ParsedInput::NeedsShareResolve { .. } => {
+            bail!("Enter a numeric Place ID or a roblox.com/games/<placeId> URL")
+        }
+    }
+}
+
 pub fn build_roblox_player_url(target: &LaunchTarget, ticket: &str) -> Result<String> {
     if ticket.is_empty()
         || ticket
@@ -1074,5 +1089,32 @@ mod tests {
         assert!(verify_roblox_installer_bundle(&app_dir).is_err());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_place_id_supports_ids_and_subplace_game_urls() {
+        assert_eq!(
+            extract_place_id_from_input("15588442388").unwrap(),
+            15588442388
+        );
+        assert_eq!(
+            extract_place_id_from_input("https://www.roblox.com/games/15588442388/Pro-Trading-Plaza")
+                .unwrap(),
+            15588442388
+        );
+        assert_eq!(
+            extract_place_id_from_input(
+                "https://www.roblox.com/games/15588442388/Pro-Trading-Plaza?foo=bar"
+            )
+            .unwrap(),
+            15588442388
+        );
+
+        assert!(extract_place_id_from_input("").is_err());
+        assert!(extract_place_id_from_input("https://evil.com/games/15588442388").is_err());
+        assert!(
+            extract_place_id_from_input("https://www.roblox.com/share?code=abc&type=Server")
+                .is_err()
+        );
     }
 }

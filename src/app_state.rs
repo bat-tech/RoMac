@@ -1,5 +1,8 @@
 use crate::instance_manager::{ClonedBundleInfo, RunningInstance};
-use crate::models::{Account, AppConfig, GameInfo, PresenceInfo};
+use crate::models::{
+    Account, AppConfig, GameInfo, PresenceInfo, PublicServersPage, ServerListMode,
+    ServerSortOrder,
+};
 use crate::updater::ReleaseUpdateInfo;
 use chrono::{DateTime, Utc};
 use std::collections::HashMap;
@@ -16,6 +19,7 @@ pub enum GamesSubTab {
     Recent,
     Favorites,
     Search,
+    Servers,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +107,16 @@ pub enum UiCommand {
     SearchGames {
         query: String,
     },
+    FetchPublicServers {
+        place_id: u64,
+        mode: ServerListMode,
+        sort_order: ServerSortOrder,
+        exclude_full: bool,
+        cursor: Option<String>,
+        append: bool,
+        cookie: Option<String>,
+        user_id: Option<u64>,
+    },
     FetchGameMetadata {
         place_id: u64,
     },
@@ -170,6 +184,13 @@ pub enum WorkerEvent {
     },
     SearchGamesLoaded {
         result: Result<Vec<GameInfo>, String>,
+    },
+    PublicServersLoaded {
+        place_id: u64,
+        mode: ServerListMode,
+        game_name: Option<String>,
+        append: bool,
+        result: Result<PublicServersPage, String>,
     },
     GameMetadataLoaded {
         game: GameInfo,
