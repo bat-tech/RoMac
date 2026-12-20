@@ -19,7 +19,7 @@ const VAULT_VERSION: u32 = 2;
 pub enum CryptoError {
     #[error("Incorrect master password")]
     WrongPassword,
-    #[error("macOS Keychain unavailable: {0}")]
+    #[error("System credential store unavailable: {0}")]
     KeychainUnavailable(String),
     #[error("Vault file is corrupted: {0}")]
     CorruptedVault(String),

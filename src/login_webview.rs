@@ -30,7 +30,7 @@ pub fn run_login_window() -> Result<()> {
         })
         .with_url("https://www.roblox.com/login")
         .build(&window)
-        .context("Failed to create WKWebView login session")?;
+        .context("Failed to create webview login session")?;
 
     let mut next_poll = Instant::now() + Duration::from_millis(500);
     let mut emitted = false;
@@ -98,11 +98,14 @@ fn poll_roblosecurity(webview: &wry::WebView) -> Option<String> {
 
 pub async fn spawn_login_window_async() -> Result<Option<String>> {
     let exe = std::env::current_exe().context("Failed to resolve current executable path")?;
-    let mut child = Command::new(exe)
-        .arg(LOGIN_WINDOW_ARG)
+    let mut cmd = Command::new(exe);
+    cmd.arg(LOGIN_WINDOW_ARG)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .kill_on_drop(true)
+        .kill_on_drop(true);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut child = cmd
         .spawn()
         .context("Failed to launch browser login window")?;
 

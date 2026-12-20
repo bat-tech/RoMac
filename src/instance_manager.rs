@@ -1,6 +1,7 @@
 use crate::models::LaunchTarget;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::Utc;
+#[cfg(target_os = "macos")]
 use plist::Value;
 use rand::Rng;
 use std::collections::{HashMap, HashSet};
@@ -10,7 +11,9 @@ use std::process::Command;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, Signal, System};
 use url::Url;
 
+#[cfg(target_os = "macos")]
 const VERSION_MARKER_FILE: &str = ".ram_source_version";
+#[cfg(target_os = "macos")]
 const ACCOUNT_ID_MARKER_FILE: &str = ".ram_account_id";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +48,7 @@ pub fn sanitize_id(id: &str) -> String {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn sanitize_bundle_username(raw: &str) -> String {
     raw.chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
@@ -52,6 +56,7 @@ fn sanitize_bundle_username(raw: &str) -> String {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
 fn sanitize_display_label(raw: &str) -> String {
     raw.chars()
         .filter(|c| !c.is_control())
@@ -61,6 +66,7 @@ fn sanitize_display_label(raw: &str) -> String {
         .to_string()
 }
 
+#[cfg(target_os = "macos")]
 pub fn clone_path(instances_dir: &Path, account_id: &str, username: &str) -> PathBuf {
     let clean_user = sanitize_bundle_username(username);
     let safe_name = if !clean_user.is_empty() {
@@ -76,6 +82,7 @@ pub fn clone_path(instances_dir: &Path, account_id: &str, username: &str) -> Pat
     instances_dir.join(format!("Roblox ({safe_name}).app"))
 }
 
+#[cfg(target_os = "macos")]
 pub fn bundle_account_id(bundle_path: &Path) -> Option<String> {
     let marker = bundle_path.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
     if let Ok(raw) = fs::read_to_string(&marker) {
@@ -304,6 +311,90 @@ pub fn build_roblox_player_url(target: &LaunchTarget, ticket: &str) -> Result<St
     ))
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub fn resolve_windows_roblox_exe_from_path(configured: &Path) -> Result<PathBuf> {
+    if configured.is_file() {
+        let is_roblox_exe = configured
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("RobloxPlayerBeta.exe"));
+        if is_roblox_exe {
+            return Ok(configured.to_path_buf());
+        }
+        bail!(
+            "Selected file '{}' is not RobloxPlayerBeta.exe",
+            configured.display()
+        );
+    }
+
+    if !configured.is_dir() {
+        bail!(
+            "Roblox path not found at {}. Set the Roblox Versions folder or RobloxPlayerBeta.exe in Settings.",
+            configured.display()
+        );
+    }
+
+    let direct = configured.join("RobloxPlayerBeta.exe");
+    if direct.is_file() {
+        return Ok(direct);
+    }
+
+    let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
+    let entries = fs::read_dir(configured).with_context(|| {
+        format!(
+            "Failed to read Roblox Versions directory {}",
+            configured.display()
+        )
+    })?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let candidate = path.join("RobloxPlayerBeta.exe");
+        if !candidate.is_file() {
+            continue;
+        }
+        let modified = fs::metadata(&candidate)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let replace = newest
+            .as_ref()
+            .is_none_or(|(best_time, _)| modified > *best_time);
+        if replace {
+            newest = Some((modified, candidate));
+        }
+    }
+
+    newest.map(|(_, p)| p).ok_or_else(|| {
+        anyhow!(
+            "Could not find RobloxPlayerBeta.exe under {}",
+            configured.display()
+        )
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn find_windows_roblox_launcher_from_exe(exe_path: &Path) -> Option<PathBuf> {
+    let exe_dir = exe_path.parent()?;
+    let same_dir = exe_dir.join("RobloxPlayerLauncher.exe");
+    if same_dir.is_file() {
+        return Some(same_dir);
+    }
+    let parent_dir = exe_dir.parent()?;
+    let up_one = parent_dir.join("RobloxPlayerLauncher.exe");
+    if up_one.is_file() {
+        return Some(up_one);
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub fn ensure_multi_instance_ready() -> bool {
+    true
+}
+
+#[cfg(target_os = "macos")]
 pub fn verify_source_roblox_bundle(app_path: &Path) -> Result<()> {
     let plist_path = app_path.join("Contents").join("Info.plist");
     let value = Value::from_file(&plist_path)
@@ -331,6 +422,7 @@ pub fn verify_source_roblox_bundle(app_path: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 pub fn read_bundle_version(app_path: &Path) -> Result<String> {
     let plist_path = app_path.join("Contents").join("Info.plist");
     let value = Value::from_file(&plist_path)
@@ -350,6 +442,7 @@ pub fn read_bundle_version(app_path: &Path) -> Result<String> {
     Ok(format!("{bundle_ver} ({short_ver})"))
 }
 
+#[cfg(target_os = "macos")]
 pub fn patch_clone_info_plist(
     clone_app: &Path,
     account_id: &str,
@@ -386,6 +479,7 @@ pub fn patch_clone_info_plist(
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn clone_bundle_needs_rebuild(
     source_version: &str,
     dest_app: &Path,
@@ -422,6 +516,7 @@ fn clone_bundle_needs_rebuild(
     current_name != expected_display_name
 }
 
+#[cfg(target_os = "macos")]
 pub fn ensure_account_bundle(
     source_roblox_app: &Path,
     instances_dir: &Path,
@@ -532,6 +627,7 @@ pub fn ensure_account_bundle(
     Ok(dest_app)
 }
 
+#[cfg(target_os = "macos")]
 pub fn launch_base_roblox_app(source_roblox_app: &Path) -> Result<()> {
     if !source_roblox_app.exists() {
         bail!(
@@ -557,6 +653,7 @@ pub fn launch_base_roblox_app(source_roblox_app: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 pub fn verify_roblox_installer_bundle(source_roblox_app: &Path) -> Result<PathBuf> {
     if !source_roblox_app.exists() {
         bail!(
@@ -611,6 +708,7 @@ pub fn verify_roblox_installer_bundle(source_roblox_app: &Path) -> Result<PathBu
     Ok(installer_app)
 }
 
+#[cfg(target_os = "macos")]
 pub fn run_roblox_updater(source_roblox_app: &Path) -> Result<()> {
     let installer_app = verify_roblox_installer_bundle(source_roblox_app)?;
 
@@ -631,6 +729,12 @@ pub fn run_roblox_updater(source_roblox_app: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub fn launch_account_instance(_account_id: &str, clone_app: &Path, launch_url: &str) -> Result<()> {
+    launch_cloned_instance(clone_app, launch_url)
+}
+
+#[cfg(target_os = "macos")]
 pub fn launch_cloned_instance(clone_app: &Path, launch_url: &str) -> Result<()> {
     if !launch_url.starts_with("roblox-player:")
         || launch_url.chars().any(|c| c == '\0' || c == '\r' || c == '\n')
@@ -656,11 +760,13 @@ pub fn launch_cloned_instance(clone_app: &Path, launch_url: &str) -> Result<()> 
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 fn is_instance_executable(exe: &Path, instances_dir: &Path, canonical_instances: &Path) -> bool {
     let matches_dir = exe.starts_with(instances_dir) || exe.starts_with(canonical_instances);
     matches_dir && exe.to_string_lossy().ends_with("/Contents/MacOS/RobloxPlayer")
 }
 
+#[cfg(target_os = "macos")]
 pub fn scan_running_instances(instances_dir: &Path) -> HashMap<String, RunningInstance> {
     let mut sys = System::new();
     sys.refresh_processes_specifics(
@@ -701,6 +807,7 @@ pub fn scan_running_instances(instances_dir: &Path) -> HashMap<String, RunningIn
     result
 }
 
+#[cfg(target_os = "macos")]
 pub fn kill_account_instance(instances_dir: &Path, account_id: &str) -> Result<bool> {
     let running = scan_running_instances(instances_dir);
     let sanitized = sanitize_id(account_id);
@@ -711,6 +818,7 @@ pub fn kill_account_instance(instances_dir: &Path, account_id: &str) -> Result<b
     Ok(true)
 }
 
+#[cfg(target_os = "macos")]
 pub fn kill_pid_in_instances(pid_num: u32, instances_dir: &Path) -> Result<()> {
     let mut sys = System::new();
     let pid = Pid::from_u32(pid_num);
@@ -750,6 +858,7 @@ pub fn kill_pid_in_instances(pid_num: u32, instances_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
 pub fn kill_all_instances(instances_dir: &Path) -> usize {
     let running = scan_running_instances(instances_dir);
     let count = running.len();
@@ -759,6 +868,7 @@ pub fn kill_all_instances(instances_dir: &Path) -> usize {
     count
 }
 
+#[cfg(target_os = "macos")]
 pub fn list_cloned_bundles(instances_dir: &Path) -> Vec<ClonedBundleInfo> {
     let mut items = Vec::new();
     let Ok(entries) = fs::read_dir(instances_dir) else {
@@ -787,6 +897,7 @@ pub fn list_cloned_bundles(instances_dir: &Path) -> Vec<ClonedBundleInfo> {
     items
 }
 
+#[cfg(target_os = "macos")]
 pub fn delete_clone(instances_dir: &Path, account_id: &str) -> Result<bool> {
     let sanitized = sanitize_id(account_id);
     let _ = kill_account_instance(instances_dir, account_id);
@@ -802,6 +913,7 @@ pub fn delete_clone(instances_dir: &Path, account_id: &str) -> Result<bool> {
     Ok(removed_any)
 }
 
+#[cfg(target_os = "macos")]
 pub fn prune_orphan_clones(instances_dir: &Path, valid_account_ids: &HashSet<String>) -> usize {
     let sanitized_valid: HashSet<String> = valid_account_ids
         .iter()
@@ -817,6 +929,292 @@ pub fn prune_orphan_clones(instances_dir: &Path, valid_account_ids: &HashSet<Str
         }
     }
     removed
+}
+
+#[cfg(target_os = "windows")]
+mod windows_impl {
+    use super::*;
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::{Mutex, OnceLock};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    struct WindowsMutexHold {
+        _event_handle: usize,
+        _mutex_handle: usize,
+    }
+
+    static MULTI_INSTANCE_MUTEX: OnceLock<WindowsMutexHold> = OnceLock::new();
+    static TRACKED_WINDOWS_PIDS: OnceLock<Mutex<HashMap<String, RunningInstance>>> =
+        OnceLock::new();
+
+    fn tracked_map() -> &'static Mutex<HashMap<String, RunningInstance>> {
+        TRACKED_WINDOWS_PIDS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    fn create_named_mutex(name: &str) -> usize {
+        let wide: Vec<u16> = OsStr::new(name).encode_wide().chain(Some(0)).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 1, wide.as_ptr()) };
+        handle as usize
+    }
+
+    pub fn ensure_multi_instance_ready() -> bool {
+        let hold = MULTI_INSTANCE_MUTEX.get_or_init(|| WindowsMutexHold {
+            _event_handle: create_named_mutex("ROBLOX_singletonEvent"),
+            _mutex_handle: create_named_mutex("ROBLOX_singletonMutex"),
+        });
+        hold._event_handle != 0 || hold._mutex_handle != 0
+    }
+
+    pub fn is_roblox_player_exe(exe: &Path) -> bool {
+        exe.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("RobloxPlayerBeta.exe"))
+    }
+
+    pub fn resolve_windows_roblox_exe(configured: &Path) -> Result<PathBuf> {
+        if let Ok(found) = resolve_windows_roblox_exe_from_path(configured) {
+            return Ok(found);
+        }
+        if let Some(local_data) = dirs::data_local_dir() {
+            let candidate = local_data.join("Roblox").join("Versions");
+            if let Ok(found) = resolve_windows_roblox_exe_from_path(&candidate) {
+                return Ok(found);
+            }
+        }
+        let prog_files = PathBuf::from(r"C:\Program Files (x86)\Roblox\Versions");
+        if let Ok(found) = resolve_windows_roblox_exe_from_path(&prog_files) {
+            return Ok(found);
+        }
+        resolve_windows_roblox_exe_from_path(configured)
+    }
+
+    pub fn record_tracked_pid(account_id: &str, pid: u32, exe_path: &Path) {
+        if let Ok(mut map) = tracked_map().lock() {
+            map.insert(
+                sanitize_id(account_id),
+                RunningInstance {
+                    pid,
+                    clone_path: exe_path.to_path_buf(),
+                },
+            );
+        }
+    }
+
+    pub fn snapshot_tracked() -> HashMap<String, RunningInstance> {
+        tracked_map()
+            .lock()
+            .map(|m| m.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn retain_alive(alive_keys: &HashSet<String>) {
+        if let Ok(mut map) = tracked_map().lock() {
+            map.retain(|k, _| alive_keys.contains(k));
+        }
+    }
+
+    pub fn remove_pid(pid_num: u32) {
+        if let Ok(mut map) = tracked_map().lock() {
+            map.retain(|_, inst| inst.pid != pid_num);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn ensure_multi_instance_ready() -> bool {
+    windows_impl::ensure_multi_instance_ready()
+}
+
+#[cfg(target_os = "windows")]
+pub fn verify_source_roblox_bundle(app_path: &Path) -> Result<()> {
+    windows_impl::resolve_windows_roblox_exe(app_path)?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_bundle_version(app_path: &Path) -> Result<String> {
+    let exe = windows_impl::resolve_windows_roblox_exe(app_path)?;
+    let ver = exe
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("unknown");
+    Ok(ver.to_string())
+}
+
+#[cfg(target_os = "windows")]
+pub fn ensure_account_bundle(
+    source_roblox_app: &Path,
+    _instances_dir: &Path,
+    _account_id: &str,
+    _display_username: &str,
+) -> Result<PathBuf> {
+    ensure_multi_instance_ready();
+    windows_impl::resolve_windows_roblox_exe(source_roblox_app)
+}
+
+#[cfg(target_os = "windows")]
+pub fn launch_account_instance(account_id: &str, exe_path: &Path, launch_url: &str) -> Result<()> {
+    if !launch_url.starts_with("roblox-player:")
+        || launch_url.chars().any(|c| c == '\0' || c == '\r' || c == '\n')
+    {
+        bail!("Refusing to launch invalid roblox-player URL");
+    }
+    ensure_multi_instance_ready();
+    let child = Command::new(exe_path)
+        .arg(launch_url)
+        .spawn()
+        .with_context(|| format!("Failed to launch {}", exe_path.display()))?;
+    windows_impl::record_tracked_pid(account_id, child.id(), exe_path);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn launch_base_roblox_app(source_roblox_app: &Path) -> Result<()> {
+    let exe = windows_impl::resolve_windows_roblox_exe(source_roblox_app)?;
+    ensure_multi_instance_ready();
+    Command::new(&exe)
+        .arg("--app")
+        .spawn()
+        .with_context(|| format!("Failed to open {}", exe.display()))?;
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn run_roblox_updater(source_roblox_app: &Path) -> Result<()> {
+    let launcher = if let Ok(exe) = windows_impl::resolve_windows_roblox_exe(source_roblox_app) {
+        find_windows_roblox_launcher_from_exe(&exe)
+    } else {
+        None
+    }
+    .or_else(|| {
+        let direct = source_roblox_app.join("RobloxPlayerLauncher.exe");
+        direct.is_file().then_some(direct)
+    })
+    .ok_or_else(|| {
+        anyhow!(
+            "RobloxPlayerLauncher.exe not found near {}. Reinstall Roblox from roblox.com to update.",
+            source_roblox_app.display()
+        )
+    })?;
+
+    let status = Command::new(&launcher)
+        .status()
+        .with_context(|| format!("Failed to run {}", launcher.display()))?;
+    if !status.success() {
+        bail!("Roblox updater exited with status {status}");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn scan_running_instances(_instances_dir: &Path) -> HashMap<String, RunningInstance> {
+    let tracked = windows_impl::snapshot_tracked();
+    if tracked.is_empty() {
+        return HashMap::new();
+    }
+
+    let pids: Vec<Pid> = tracked.values().map(|inst| Pid::from_u32(inst.pid)).collect();
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&pids),
+        true,
+        ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+    );
+
+    let mut live = HashMap::new();
+    let mut alive_keys = HashSet::new();
+    for (acct_id, inst) in tracked {
+        if let Some(proc_ref) = sys.process(Pid::from_u32(inst.pid)) {
+            let valid_exe = proc_ref
+                .exe()
+                .map(windows_impl::is_roblox_player_exe)
+                .unwrap_or(false);
+            if valid_exe {
+                alive_keys.insert(acct_id.clone());
+                live.insert(acct_id, inst);
+            }
+        }
+    }
+    windows_impl::retain_alive(&alive_keys);
+    live
+}
+
+#[cfg(target_os = "windows")]
+pub fn kill_account_instance(instances_dir: &Path, account_id: &str) -> Result<bool> {
+    let running = scan_running_instances(instances_dir);
+    let sanitized = sanitize_id(account_id);
+    let Some(inst) = running.get(&sanitized).or_else(|| running.get(account_id)) else {
+        return Ok(false);
+    };
+    kill_pid_in_instances(inst.pid, instances_dir)?;
+    Ok(true)
+}
+
+#[cfg(target_os = "windows")]
+pub fn kill_pid_in_instances(pid_num: u32, _instances_dir: &Path) -> Result<()> {
+    let mut sys = System::new();
+    let pid = Pid::from_u32(pid_num);
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+    );
+    if let Some(proc_ref) = sys.process(pid) {
+        let valid_target = proc_ref
+            .exe()
+            .map(windows_impl::is_roblox_player_exe)
+            .unwrap_or(false);
+        if !valid_target {
+            windows_impl::remove_pid(pid_num);
+            return Ok(());
+        }
+        let _ = proc_ref.kill_with(Signal::Term);
+        std::thread::sleep(std::time::Duration::from_millis(350));
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            true,
+            ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::Always),
+        );
+        if let Some(still_alive) = sys.process(pid) {
+            let still_valid = still_alive
+                .exe()
+                .map(windows_impl::is_roblox_player_exe)
+                .unwrap_or(false);
+            if still_valid {
+                let _ = still_alive.kill();
+            }
+        }
+    }
+    windows_impl::remove_pid(pid_num);
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn kill_all_instances(instances_dir: &Path) -> usize {
+    let running = scan_running_instances(instances_dir);
+    let count = running.len();
+    for inst in running.values() {
+        let _ = kill_pid_in_instances(inst.pid, instances_dir);
+    }
+    count
+}
+
+#[cfg(target_os = "windows")]
+pub fn list_cloned_bundles(_instances_dir: &Path) -> Vec<ClonedBundleInfo> {
+    Vec::new()
+}
+
+#[cfg(target_os = "windows")]
+pub fn delete_clone(instances_dir: &Path, account_id: &str) -> Result<bool> {
+    let _ = kill_account_instance(instances_dir, account_id);
+    Ok(false)
+}
+
+#[cfg(target_os = "windows")]
+pub fn prune_orphan_clones(_instances_dir: &Path, _valid_account_ids: &HashSet<String>) -> usize {
+    0
 }
 
 #[cfg(test)]
@@ -929,6 +1327,7 @@ mod tests {
         assert!(build_roblox_player_url(&LaunchTarget::Place { place_id: 1 }, "BAD\nTICKET").is_err());
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn verify_source_bundle_rejects_non_roblox_app() {
         let tmp = std::env::temp_dir().join(format!("ram_mac_verify_bundle_{}", std::process::id()));
@@ -947,6 +1346,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn clone_path_uses_username_and_bundle_account_id_reads_marker_and_legacy() {
         let dir = Path::new("/tmp/instances");
@@ -973,6 +1373,7 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn patch_mock_bundle_info_plist_and_detect_stale_version() {
         let tmp = std::env::temp_dir().join(format!("ram_mac_plist_test_{}", std::process::id()));
@@ -1038,6 +1439,7 @@ mod tests {
         assert!(!home_url.contains("placelauncherurl"));
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
     fn verify_roblox_installer_bundle_checks_bundle_and_identifier() {
         let tmp = std::env::temp_dir().join(format!("ram_mac_installer_test_{}", std::process::id()));
@@ -1116,5 +1518,55 @@ mod tests {
             extract_place_id_from_input("https://www.roblox.com/share?code=abc&type=Server")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn resolve_windows_roblox_exe_handles_direct_version_dir_and_newest() {
+        let tmp = std::env::temp_dir().join(format!("romac_win_paths_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+
+        let versions_dir = tmp.join("Versions");
+        let old_dir = versions_dir.join("version-1111aaaa");
+        let new_dir = versions_dir.join("version-2222bbbb");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&new_dir).unwrap();
+
+        let old_exe = old_dir.join("RobloxPlayerBeta.exe");
+        fs::write(&old_exe, b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        let new_exe = new_dir.join("RobloxPlayerBeta.exe");
+        fs::write(&new_exe, b"new").unwrap();
+
+        // Direct exe path
+        assert_eq!(resolve_windows_roblox_exe_from_path(&old_exe).unwrap(), old_exe);
+        // Single version directory
+        assert_eq!(resolve_windows_roblox_exe_from_path(&old_dir).unwrap(), old_exe);
+        // Versions parent directory picks newest version
+        assert_eq!(
+            resolve_windows_roblox_exe_from_path(&versions_dir).unwrap(),
+            new_exe
+        );
+
+        // Wrong filename rejected
+        let fake_exe = tmp.join("NotRoblox.exe");
+        fs::write(&fake_exe, b"fake").unwrap();
+        assert!(resolve_windows_roblox_exe_from_path(&fake_exe).is_err());
+
+        // Launcher resolution (same dir and parent dir)
+        assert_eq!(find_windows_roblox_launcher_from_exe(&new_exe), None);
+        let parent_launcher = versions_dir.join("RobloxPlayerLauncher.exe");
+        fs::write(&parent_launcher, b"launcher").unwrap();
+        assert_eq!(
+            find_windows_roblox_launcher_from_exe(&new_exe),
+            Some(parent_launcher)
+        );
+        let same_launcher = new_dir.join("RobloxPlayerLauncher.exe");
+        fs::write(&same_launcher, b"launcher2").unwrap();
+        assert_eq!(
+            find_windows_roblox_launcher_from_exe(&new_exe),
+            Some(same_launcher)
+        );
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

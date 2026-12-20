@@ -1,12 +1,13 @@
-# RoMac — Roblox Account Manager for Mac
+# RoMac — Roblox Account Manager (macOS & Windows)
 
 [![Latest Release](https://img.shields.io/github/v/release/bat-tech/RoMac?label=Release&color=0A84FF)](https://github.com/bat-tech/RoMac/releases/latest)
 [![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon%20(M1--M4)-25282E)](https://github.com/bat-tech/RoMac/releases/latest)
+[![Windows x64](https://img.shields.io/badge/Windows-x64%20(10%2F11)-0078D4)](https://github.com/bat-tech/RoMac/releases/latest)
 [![CI](https://github.com/bat-tech/RoMac/actions/workflows/ci.yml/badge.svg)](https://github.com/bat-tech/RoMac/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-30D158)](LICENSE)
 [![Buy Me a Coffee](https://img.shields.io/badge/Support-Buy%20Me%20a%20Coffee-F5C542)](https://buymeacoffee.com/nowbat)
 
-**RoMac** is a free, open-source **Roblox Account Manager for macOS** (M1 / M2 / M3 / M4 Apple Silicon), built in pure Rust with `egui`/`eframe`. Designed as a fast, native macOS alternative to Windows Roblox Account Manager (RAM 3.7.2), RoMac lets you securely manage unlimited alt accounts and run **multiple Roblox instances simultaneously** using lightweight APFS copy-on-write app clones.
+**RoMac** is a free, open-source **Roblox Account Manager** for **macOS** (Apple Silicon M1–M4) and **Windows** (x64, Windows 10/11), built in pure Rust with `egui`/`eframe`. Designed as a fast, secure alternative to Windows Roblox Account Manager (RAM 3.7.2), RoMac lets you manage unlimited alt accounts and run **multiple Roblox instances simultaneously** — using lightweight APFS copy-on-write app clones on macOS and the native singleton mutex on Windows.
 
 **Website:** https://bat-tech.github.io/RoMac/  
 **Security Details:** [SECURITY.md](SECURITY.md)
@@ -27,14 +28,13 @@
 
 ## Features
 
-- **Per-Account Cloned `Roblox.app` Multi-Instance:**
-  - Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox (<username>).app` (near-zero extra disk usage).
-  - Patches `Contents/Info.plist` with a unique `CFBundleIdentifier`, account-labeled `CFBundleDisplayName` (so each Dock icon shows the account's username), and `LSMultipleInstancesProhibited = false`, clears quarantine attributes, and applies an ad-hoc signature.
-  - Automatically detects Roblox client updates via `CFBundleVersion` and rebuilds stale clones.
+- **Cross-Platform Multi-Instance Support:**
+  - **macOS:** Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox (<username>).app` (near-zero extra disk usage), patches `Contents/Info.plist` with a unique `CFBundleIdentifier` and username-labeled Dock name, and auto-rebuilds stale clones on Roblox updates.
+  - **Windows:** Holds the `ROBLOX_singletonEvent` / `ROBLOX_singletonMutex` named mutexes so multiple `RobloxPlayerBeta.exe` clients run simultaneously without duplicating game files, with automatic `Versions` folder detection and `RobloxPlayerLauncher.exe` updates.
 - **Account Management & Encrypted Vault:**
-  - **Browser Login:** Opens an isolated incognito `WKWebView` window (`--login-window`) and automatically captures `.ROBLOSECURITY`.
+  - **Browser Login:** Opens an isolated incognito WebView window (`WKWebView` on macOS, WebView2 on Windows) and automatically captures `.ROBLOSECURITY`.
   - **Manual Cookie Import:** Paste single or multi-line `.ROBLOSECURITY` cookies (supports raw tokens, `.ROBLOSECURITY=...`, or `user:pass:cookie` lines).
-  - **Encrypted Storage:** AES-256-GCM encrypted `vault.enc` (`0600` permissions) with AAD binding, unlocked automatically via **macOS Keychain** by default or optionally via **Master Password** (Argon2id), switchable in Settings.
+  - **Encrypted Storage:** AES-256-GCM encrypted `vault.enc` (`0600` permissions on macOS) with AAD binding, unlocked automatically via **macOS Keychain** / **Windows Credential Manager** by default or optionally via **Master Password** (Argon2id), switchable in Settings.
   - **Organization & Badges:** Groups, aliases, notes, search filter, sorting (`Group + Name`, `Username`, `Alias`, `Last Used`, `Status`), cached avatar headshots, live presence (`In Game`, `Online`, `In Studio`, `Offline`), running PID badges, and cookie age warnings.
 - **Launching, Bulk Actions, Follow & Auto-Relaunch:**
   - Launch by **Place ID**, **Game URL**, **Job ID**, **VIP / Private Server link**, or modern `roblox.com/share?code=...&type=Server` links.
@@ -44,8 +44,9 @@
 - **Game Browser:**
   - **Recent & Pinned** games, **Favorites** (per account), and **Search / Place ID** lookup with cached icons and one-click launch.
 
-## Installation (DMG Release)
+## Installation
 
+### macOS (DMG Release)
 1. Download the latest `RoMac-*-arm64.dmg` from [GitHub Releases](https://github.com/bat-tech/RoMac/releases/latest).
 2. Open the `.dmg` and drag **RoMac.app** into **Applications**.
 3. Because this open-source build is ad-hoc signed (without a paid Apple Developer ID), clear macOS Gatekeeper quarantine once before first launch:
@@ -55,6 +56,13 @@
 4. Launch **RoMac** from Applications.
 
 *(Requires [Roblox](https://www.roblox.com/) installed at `/Applications/Roblox.app`.)*
+
+### Windows (ZIP Release)
+1. Download the latest `RoMac-*-windows-x64.zip` from [GitHub Releases](https://github.com/bat-tech/RoMac/releases/latest).
+2. Extract **RoMac.exe** to any folder and run it.
+3. If Windows SmartScreen warns on an unsigned open-source binary, click **More info → Run anyway**.
+
+*(Requires [Roblox](https://www.roblox.com/) installed on Windows; Microsoft Edge WebView2 Runtime is required for Browser Login and is pre-installed on Windows 11.)*
 
 ## FAQ
 
@@ -79,20 +87,23 @@ Open-source apps distributed without a paid Apple Developer ID notarization trig
 ## Building from Source
 
 ### Prerequisites
-- Apple Silicon Mac (macOS 12+) with Xcode Command Line Tools
 - [Rust toolchain](https://rustup.rs/) (`rustc` / `cargo`)
+- **macOS:** Apple Silicon Mac (macOS 12+) with Xcode Command Line Tools
+- **Windows:** Windows 10/11 (x64) with MSVC Build Tools
 
 ### Run or Package
 ```bash
 # Run directly
 cargo run --release
 
-# Build RoMac.app
+# macOS: Build RoMac.app + RoMac-0.2.0-arm64.dmg
 chmod +x scripts/bundle_app.sh scripts/build_dmg.sh
 ./scripts/bundle_app.sh
-
-# Build RoMac.app + RoMac-0.1.3-arm64.dmg
 ./scripts/build_dmg.sh
+```
+```powershell
+# Windows: Build target\bundle\RoMac-0.2.0-windows-x64.zip
+./scripts/build_windows.ps1
 ```
 
 ## Support

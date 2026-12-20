@@ -275,11 +275,14 @@ pub fn render_modals(
                     "Remove \"{}\" from your encrypted vault?",
                     del.username
                 ));
-                ui.add_space(6.0);
-                ui.checkbox(
-                    &mut del.also_delete_clone,
-                    "Also delete this account's cloned Roblox.app bundle",
-                );
+                #[cfg(target_os = "macos")]
+                {
+                    ui.add_space(6.0);
+                    ui.checkbox(
+                        &mut del.also_delete_clone,
+                        "Also delete this account's cloned Roblox.app bundle",
+                    );
+                }
                 ui.add_space(14.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if danger_button(ui, t, "Delete", true).clicked() {
@@ -392,13 +395,12 @@ pub fn render_modals(
                 });
 
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "RoMac does not auto-update. Download the latest DMG from GitHub and drag RoMac.app into Applications — your saved accounts and encrypted vault are preserved.",
-                    )
-                    .small()
-                    .color(t.text_secondary),
-                );
+                let update_note = if cfg!(target_os = "windows") {
+                    "RoMac does not auto-update. Download the latest Windows ZIP from GitHub and replace RoMac.exe — your saved accounts and encrypted vault are preserved."
+                } else {
+                    "RoMac does not auto-update. Download the latest DMG from GitHub and drag RoMac.app into Applications — your saved accounts and encrypted vault are preserved."
+                };
+                ui.label(RichText::new(update_note).small().color(t.text_secondary));
 
                 if !info.notes.is_empty() {
                     ui.add_space(10.0);

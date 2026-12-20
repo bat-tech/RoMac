@@ -1,4 +1,4 @@
-name: Release macOS DMG
+name: Release macOS & Windows
 
 on:
   push:
@@ -7,15 +7,19 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.1.1)"
+        description: "Release tag (e.g. v0.2.0)"
         required: true
 
 permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  build-macos:
     runs-on: macos-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      version: ${{ steps.ver.outputs.version }}
+      dmg_sha: ${{ steps.build.outputs.sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -43,23 +47,83 @@ jobs:
           codesign -v "target/bundle/RoMac.app"
           DMG="target/bundle/RoMac-${VERSION}-arm64.dmg"
           SHA=$(shasum -a 256 "$DMG" | awk '{print $1}')
-          echo "dmg=${DMG}" >> "$GITHUB_OUTPUT"
+          echo "$SHA" > "target/bundle/RoMac-${VERSION}-arm64.dmg.sha256"
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: |
+            target/bundle/RoMac-*.dmg
+            target/bundle/RoMac-*.dmg.sha256
+
+  build-windows:
+    runs-on: windows-latest
+    outputs:
+      zip_sha: ${{ steps.build.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Resolve version
+        id: ver
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag || github.ref_name }}"
+          $version = $tag.TrimStart("v")
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Run tests
+        run: cargo test --locked
+
+      - name: Build Windows ZIP
+        id: build
+        shell: pwsh
+        run: |
+          $version = "${{ steps.ver.outputs.version }}"
+          ./scripts/build_windows.ps1 -Version $version
+          $zip = "target\bundle\RoMac-$version-windows-x64.zip"
+          $sha = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$zip.sha256" -Value $sha -NoNewline
+          echo "sha=$sha" >> $env:GITHUB_OUTPUT
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            target/bundle/RoMac-*.zip
+            target/bundle/RoMac-*.zip.sha256
+
+  publish-release:
+    needs: [build-macos, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
 
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          DMG: ${{ steps.build.outputs.dmg }}
-          SHA: ${{ steps.build.outputs.sha }}
+          TAG: ${{ needs.build-macos.outputs.tag }}
+          VERSION: ${{ needs.build-macos.outputs.version }}
+          DMG_SHA: ${{ needs.build-macos.outputs.dmg_sha }}
+          ZIP_SHA: ${{ needs.build-windows.outputs.zip_sha }}
         run: |
+          DMG="dist/macos-release/RoMac-${VERSION}-arm64.dmg"
+          ZIP="dist/windows-release/RoMac-${VERSION}-windows-x64.zip"
           DMG_NAME="$(basename "$DMG")"
+          ZIP_NAME="$(basename "$ZIP")"
           {
-            echo "## RoMac — Roblox Account Manager for Mac (${TAG})"
+            echo "## RoMac — Roblox Account Manager (${TAG})"
             echo ""
-            echo "Built reproducibly on GitHub Actions (\`macos-latest\` Apple Silicon)."
+            echo "Built reproducibly on GitHub Actions (\`macos-latest\` Apple Silicon & \`windows-latest\` x64)."
             echo ""
-            echo "### Installation"
+            echo "### macOS Installation"
             echo "1. Download \`${DMG_NAME}\`, open it, and drag **RoMac.app** into **Applications**."
             echo "2. Clear macOS Gatekeeper quarantine once (ad-hoc signed open-source build):"
             echo "   \`\`\`bash"
@@ -67,16 +131,22 @@ jobs:
             echo "   \`\`\`"
             echo "3. Launch **RoMac** from Applications. *(Requires Roblox installed at \`/Applications/Roblox.app\`.)*"
             echo ""
+            echo "### Windows Installation"
+            echo "1. Download \`${ZIP_NAME}\`, extract **RoMac.exe**, and run it."
+            echo "2. If Windows SmartScreen warns on an unsigned open-source binary, click **More info → Run anyway**."
+            echo "3. Multi-instance works automatically via the Windows singleton mutex. *(Requires Roblox and Microsoft Edge WebView2 Runtime for Browser Login.)*"
+            echo ""
             echo "### Support"
             echo "- Support RoMac development on [Buy Me a Coffee](https://buymeacoffee.com/nowbat)"
             echo ""
-            echo "### Checksum"
-            echo "- \`${DMG_NAME}\` SHA-256: \`${SHA}\`"
+            echo "### Checksums"
+            echo "- \`${DMG_NAME}\` SHA-256: \`${DMG_SHA}\`"
+            echo "- \`${ZIP_NAME}\` SHA-256: \`${ZIP_SHA}\`"
           } > release_notes.md
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" --clobber
+            gh release upload "$TAG" "$DMG" "$ZIP" --clobber
             gh release edit "$TAG" --notes-file release_notes.md --latest
           else
-            gh release create "$TAG" "$DMG" --title "RoMac ${TAG}" --notes-file release_notes.md --latest
+            gh release create "$TAG" "$DMG" "$ZIP" --title "RoMac ${TAG}" --notes-file release_notes.md --latest
           fi

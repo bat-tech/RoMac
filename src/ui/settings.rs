@@ -59,7 +59,9 @@ pub fn render_settings_tab(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         let label = match auth_mode {
-                                            VaultAuthMode::Keychain => "macOS Keychain",
+                                            VaultAuthMode::Keychain => {
+                                                crate::platform::keychain_name()
+                                            }
                                             VaultAuthMode::Password => "Master Password (Argon2id)",
                                         };
                                         status_pill(
@@ -91,8 +93,13 @@ pub fn render_settings_tab(
                                     {
                                         action = SettingsAction::OpenSetPasswordModal;
                                     }
-                                    if secondary_button(ui, t, "Switch to macOS Keychain", true)
-                                        .clicked()
+                                    if secondary_button(
+                                        ui,
+                                        t,
+                                        &format!("Switch to {}", crate::platform::keychain_name()),
+                                        true,
+                                    )
+                                    .clicked()
                                     {
                                         action = SettingsAction::SwitchToKeychain;
                                     }
@@ -105,122 +112,229 @@ pub fn render_settings_tab(
 
                         ui.add_space(14.0);
 
-                        // 2. macOS Multi-Instance Clones
-                        ui.label(
-                            RichText::new("Multi-Instance Clones")
-                                .small()
-                                .strong()
-                                .color(t.text_secondary),
-                        );
-                        ui.add_space(4.0);
-                        card_frame(t).show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label("Source Roblox.app");
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        let mut path_str =
-                                            config.roblox_app_path.to_string_lossy().to_string();
-                                        if ui
-                                            .add(styled_text_edit(
-                                                &mut path_str,
-                                                300.0,
-                                                "/Applications/Roblox.app",
-                                            ))
-                                            .changed()
-                                        {
-                                            config.roblox_app_path = path_str.into();
-                                            dirty = true;
-                                        }
-                                    },
-                                );
-                            });
-
-                            let detected_version = read_bundle_version(&config.roblox_app_path);
-                            match &detected_version {
-                                Ok(ver) => {
-                                    ui.label(
-                                        RichText::new(format!("Detected version: {ver}"))
-                                            .small()
-                                            .color(t.success),
-                                    );
-                                }
-                                Err(e) => {
-                                    ui.label(
-                                        RichText::new(format!("Invalid source bundle: {e}"))
-                                            .small()
-                                            .color(t.danger),
-                                    );
-                                }
-                            }
-
+                        // 2. Multi-Instance / Roblox Client
+                        #[cfg(target_os = "macos")]
+                        {
                             ui.label(
-                                RichText::new(format!(
-                                    "APFS clones folder: {}",
-                                    paths.instances_dir.display()
-                                ))
-                                .small()
-                                .color(t.text_muted),
+                                RichText::new("Multi-Instance Clones")
+                                    .small()
+                                    .strong()
+                                    .color(t.text_secondary),
                             );
-                            ui.add_space(6.0);
+                            ui.add_space(4.0);
+                            card_frame(t).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Source Roblox.app");
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let mut path_str =
+                                                config.roblox_app_path.to_string_lossy().to_string();
+                                            if ui
+                                                .add(styled_text_edit(
+                                                    &mut path_str,
+                                                    300.0,
+                                                    "/Applications/Roblox.app",
+                                                ))
+                                                .changed()
+                                            {
+                                                config.roblox_app_path = path_str.into();
+                                                dirty = true;
+                                            }
+                                        },
+                                    );
+                                });
 
-                            ui.horizontal(|ui| {
-                                let update_label = if roblox_update_busy {
-                                    "Updating Roblox..."
-                                } else {
-                                    "Update Roblox"
-                                };
-                                if primary_button(
-                                    ui,
-                                    t,
-                                    update_label,
-                                    !roblox_update_busy && detected_version.is_ok(),
-                                )
-                                .on_hover_text(
-                                    "Run Roblox's official macOS updater and refresh idle clones",
-                                )
-                                .clicked()
-                                {
-                                    action = SettingsAction::UpdateRoblox;
-                                }
-                                if secondary_button(ui, t, "Refresh List", true).clicked() {
-                                    action = SettingsAction::RefreshCloneList;
-                                }
-                                if secondary_button(ui, t, "Rebuild All Clones", true).clicked() {
-                                    action = SettingsAction::RebuildAllClones;
-                                }
-                                if secondary_button(ui, t, "Clean Unused Clones", true).clicked() {
-                                    action = SettingsAction::CleanUnusedClones;
-                                }
-                            });
-
-                            if !cloned_bundles.is_empty() {
-                                ui.add_space(6.0);
-                                ui.separator();
-                                ui.add_space(4.0);
-                                for b in cloned_bundles {
-                                    let ver = b.source_version.as_deref().unwrap_or("unknown");
-                                    let is_outdated = detected_version
-                                        .as_ref()
-                                        .ok()
-                                        .is_some_and(|cur_ver| b.source_version.as_deref() != Some(cur_ver.as_str()));
-                                    ui.horizontal(|ui| {
+                                let detected_version = read_bundle_version(&config.roblox_app_path);
+                                match &detected_version {
+                                    Ok(ver) => {
                                         ui.label(
-                                            RichText::new(format!("{}  ·  v{ver}", b.bundle_name))
+                                            RichText::new(format!("Detected version: {ver}"))
+                                                .small()
+                                                .color(t.success),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        ui.label(
+                                            RichText::new(format!("Invalid source bundle: {e}"))
+                                                .small()
+                                                .color(t.danger),
+                                        );
+                                    }
+                                }
+
+                                ui.label(
+                                    RichText::new(format!(
+                                        "APFS clones folder: {}",
+                                        paths.instances_dir.display()
+                                    ))
+                                    .small()
+                                    .color(t.text_muted),
+                                );
+                                ui.add_space(6.0);
+
+                                ui.horizontal(|ui| {
+                                    let update_label = if roblox_update_busy {
+                                        "Updating Roblox..."
+                                    } else {
+                                        "Update Roblox"
+                                    };
+                                    if primary_button(
+                                        ui,
+                                        t,
+                                        update_label,
+                                        !roblox_update_busy && detected_version.is_ok(),
+                                    )
+                                    .on_hover_text(
+                                        "Run Roblox's official macOS updater and refresh idle clones",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = SettingsAction::UpdateRoblox;
+                                    }
+                                    if secondary_button(ui, t, "Refresh List", true).clicked() {
+                                        action = SettingsAction::RefreshCloneList;
+                                    }
+                                    if secondary_button(ui, t, "Rebuild All Clones", true).clicked()
+                                    {
+                                        action = SettingsAction::RebuildAllClones;
+                                    }
+                                    if secondary_button(ui, t, "Clean Unused Clones", true)
+                                        .clicked()
+                                    {
+                                        action = SettingsAction::CleanUnusedClones;
+                                    }
+                                });
+
+                                if !cloned_bundles.is_empty() {
+                                    ui.add_space(6.0);
+                                    ui.separator();
+                                    ui.add_space(4.0);
+                                    for b in cloned_bundles {
+                                        let ver = b.source_version.as_deref().unwrap_or("unknown");
+                                        let is_outdated = detected_version
+                                            .as_ref()
+                                            .ok()
+                                            .is_some_and(|cur_ver| {
+                                                b.source_version.as_deref()
+                                                    != Some(cur_ver.as_str())
+                                            });
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{}  ·  v{ver}",
+                                                    b.bundle_name
+                                                ))
                                                 .small()
                                                 .color(t.text_secondary),
-                                        );
-                                        if is_outdated {
+                                            );
+                                            if is_outdated {
+                                                ui.label(
+                                                    RichText::new("· outdated")
+                                                        .small()
+                                                        .color(t.warning),
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                            });
+                        }
+
+                        #[cfg(target_os = "windows")]
+                        {
+                            let _ = cloned_bundles;
+                            ui.label(
+                                RichText::new("Roblox Client & Multi-Instance")
+                                    .small()
+                                    .strong()
+                                    .color(t.text_secondary),
+                            );
+                            ui.add_space(4.0);
+                            card_frame(t).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label("Roblox Versions / EXE");
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            let mut path_str =
+                                                config.roblox_app_path.to_string_lossy().to_string();
+                                            if ui
+                                                .add(styled_text_edit(
+                                                    &mut path_str,
+                                                    300.0,
+                                                    r"%LOCALAPPDATA%\Roblox\Versions",
+                                                ))
+                                                .changed()
+                                            {
+                                                config.roblox_app_path = path_str.into();
+                                                dirty = true;
+                                            }
+                                        },
+                                    );
+                                });
+
+                                let detected_version = read_bundle_version(&config.roblox_app_path);
+                                ui.horizontal(|ui| {
+                                    match &detected_version {
+                                        Ok(ver) => {
                                             ui.label(
-                                                RichText::new("· outdated")
+                                                RichText::new(format!("Detected version: {ver}"))
                                                     .small()
-                                                    .color(t.warning),
+                                                    .color(t.success),
                                             );
                                         }
-                                    });
-                                }
-                            }
-                        });
+                                        Err(e) => {
+                                            ui.label(
+                                                RichText::new(format!("Roblox not found: {e}"))
+                                                    .small()
+                                                    .color(t.danger),
+                                            );
+                                        }
+                                    }
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            status_pill(
+                                                ui,
+                                                "Multi-Instance Active",
+                                                t.success,
+                                                t.success.gamma_multiply(0.14),
+                                            );
+                                        },
+                                    );
+                                });
+
+                                ui.label(
+                                    RichText::new(
+                                        "Uses the native Windows singleton mutex so multiple RobloxPlayerBeta.exe clients run simultaneously without duplicating game files.",
+                                    )
+                                    .small()
+                                    .color(t.text_muted),
+                                );
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    let update_label = if roblox_update_busy {
+                                        "Updating Roblox..."
+                                    } else {
+                                        "Update Roblox"
+                                    };
+                                    if primary_button(
+                                        ui,
+                                        t,
+                                        update_label,
+                                        !roblox_update_busy && detected_version.is_ok(),
+                                    )
+                                    .on_hover_text(
+                                        "Run RobloxPlayerLauncher.exe to check for and install updates",
+                                    )
+                                    .clicked()
+                                    {
+                                        action = SettingsAction::UpdateRoblox;
+                                    }
+                                });
+                            });
+                        }
 
                         ui.add_space(14.0);
 
@@ -349,13 +463,12 @@ pub fn render_settings_tab(
                             {
                                 dirty = true;
                             }
-                            ui.label(
-                                RichText::new(
-                                    "Updates are manual — download the latest DMG from GitHub and replace RoMac.app in Applications.",
-                                )
-                                .small()
-                                .color(t.text_muted),
-                            );
+                            let update_hint = if cfg!(target_os = "windows") {
+                                "Updates are manual — download the latest Windows ZIP from GitHub and replace RoMac.exe."
+                            } else {
+                                "Updates are manual — download the latest DMG from GitHub and replace RoMac.app in Applications."
+                            };
+                            ui.label(RichText::new(update_hint).small().color(t.text_muted));
                         });
 
                         ui.add_space(14.0);

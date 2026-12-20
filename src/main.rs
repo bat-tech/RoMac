@@ -1,8 +1,11 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app_state;
 mod crypto;
 mod instance_manager;
 mod login_webview;
 mod models;
+mod platform;
 mod relaunch;
 mod roblox_api;
 mod storage;
@@ -51,7 +54,7 @@ fn main() -> Result<()> {
         let mut viewport = egui::ViewportBuilder::default()
             .with_inner_size([1060.0, 680.0])
             .with_resizable(false)
-            .with_title("RoMac — Roblox Account Manager for Mac");
+            .with_title(platform::app_window_title());
         if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
             viewport = viewport.with_icon(icon);
         }
@@ -83,7 +86,7 @@ fn main() -> Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1060.0, 680.0])
         .with_min_inner_size([840.0, 520.0])
-        .with_title("RoMac — Roblox Account Manager for Mac");
+        .with_title(platform::app_window_title());
 
     if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")) {
         viewport = viewport.with_icon(icon);

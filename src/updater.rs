@@ -85,11 +85,7 @@ pub fn validate_release_url(raw: &str) -> Result<String> {
 
 pub fn open_release_url(raw: &str) -> Result<()> {
     let validated = validate_release_url(raw)?;
-    std::process::Command::new("/usr/bin/open")
-        .arg(validated)
-        .spawn()
-        .context("Failed to open GitHub release page")?;
-    Ok(())
+    crate::platform::open_external_url(&validated)
 }
 
 fn sanitize_notes(raw: &str) -> String {

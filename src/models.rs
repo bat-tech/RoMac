@@ -320,7 +320,7 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            roblox_app_path: PathBuf::from("/Applications/Roblox.app"),
+            roblox_app_path: crate::platform::default_roblox_path(),
             bulk_launch_delay_ms: 2500,
             presence_poll_secs: 20,
             auto_relaunch_enabled: false,

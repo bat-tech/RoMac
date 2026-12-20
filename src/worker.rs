@@ -1,7 +1,7 @@
 use crate::app_state::{ImportedAccountResult, ToastLevel, UiCommand, WorkerEvent};
 use crate::instance_manager::{
     build_roblox_player_url, delete_clone, ensure_account_bundle, kill_account_instance,
-    kill_all_instances, launch_base_roblox_app, launch_cloned_instance, list_cloned_bundles,
+    kill_all_instances, launch_account_instance, launch_base_roblox_app, list_cloned_bundles,
     parse_launch_input, prune_orphan_clones, read_bundle_version, run_roblox_updater,
     sanitize_id, scan_running_instances, ParsedInput, RunningInstance,
 };
@@ -1085,6 +1085,7 @@ async fn launch_single_account(
     let src_app = config.roblox_app_path.clone();
     let instances_dir = paths.instances_dir.clone();
     let aid = acct.id.clone();
+    let aid_launch = aid.clone();
     let uname = acct.username.clone();
 
     let clone_app = tokio::task::spawn_blocking(move || {
@@ -1092,7 +1093,10 @@ async fn launch_single_account(
     })
     .await??;
 
-    tokio::task::spawn_blocking(move || launch_cloned_instance(&clone_app, &launch_url)).await??;
+    tokio::task::spawn_blocking(move || {
+        launch_account_instance(&aid_launch, &clone_app, &launch_url)
+    })
+    .await??;
     Ok(())
 }
 

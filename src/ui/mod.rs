@@ -50,10 +50,7 @@ pub fn open_buy_me_a_coffee() -> anyhow::Result<()> {
     if BUY_ME_A_COFFEE_URL.chars().any(|c| c.is_control()) {
         anyhow::bail!("URL contains invalid characters");
     }
-    std::process::Command::new("/usr/bin/open")
-        .arg(BUY_ME_A_COFFEE_URL)
-        .spawn()?;
-    Ok(())
+    crate::platform::open_external_url(BUY_ME_A_COFFEE_URL)
 }
 
 enum VaultUnlockState {
@@ -123,6 +120,7 @@ struct DemoRuntimeState {
 
 impl RamMacApp {
     pub fn new(cc: &eframe::CreationContext<'_>, paths: AppPaths) -> Self {
+        crate::instance_manager::ensure_multi_instance_ready();
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let config = load_config(&paths);
         let theme = apply_macos_theme(&cc.egui_ctx, config.dark_mode);
@@ -1632,13 +1630,19 @@ impl eframe::App for RamMacApp {
                                                     salt: None,
                                                 };
                                                 self.push_toast(
-                                                    "Switched vault encryption to macOS Keychain.",
+                                                    format!(
+                                                        "Switched vault encryption to {}.",
+                                                        crate::platform::keychain_name()
+                                                    ),
                                                     ToastLevel::Success,
                                                 );
                                             }
                                             Err(e) => {
                                                 self.push_toast(
-                                                    format!("Failed to switch to Keychain: {e}"),
+                                                    format!(
+                                                        "Failed to switch to {}: {e}",
+                                                        crate::platform::keychain_name()
+                                                    ),
                                                     ToastLevel::Error,
                                                 );
                                             }
@@ -1646,7 +1650,10 @@ impl eframe::App for RamMacApp {
                                     }
                                     Err(e) => {
                                         self.push_toast(
-                                            format!("Keychain error: {e}"),
+                                            format!(
+                                                "{} error: {e}",
+                                                crate::platform::keychain_name()
+                                            ),
                                             ToastLevel::Error,
                                         );
                                     }
