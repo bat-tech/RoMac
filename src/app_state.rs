@@ -54,7 +54,11 @@ pub enum UiCommand {
         config: AppConfig,
     },
     LockVault,
-    StartBrowserLogin,
+    StartBrowserLogin {
+        group: String,
+        prefill: Option<(String, String)>,
+    },
+    CancelBrowserLogin,
     ImportCookies {
         raw_input: String,
         group: String,
@@ -162,6 +166,10 @@ pub enum WorkerEvent {
     RunningInstancesUpdated {
         running: HashMap<String, RunningInstance>,
     },
+    RefreshFinished {
+        validated_cookies: bool,
+        account_count: usize,
+    },
     AccountLaunched {
         account_id: String,
         launched_at: DateTime<Utc>,
@@ -171,6 +179,7 @@ pub enum WorkerEvent {
         error: String,
         cookie_invalid: bool,
     },
+    LaunchBatchFinished,
     ClonedBundlesListed {
         bundles: Vec<ClonedBundleInfo>,
     },

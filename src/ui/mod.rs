@@ -22,10 +22,10 @@ use accounts::{render_accounts_tab, AccountsUiAction, AccountsViewState};
 use chrono::Utc;
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use games::{render_games_tab, GamesUiAction, GamesViewState};
-use launch_bar::{render_launch_bar, LaunchBarAction, LaunchBarState};
+use launch_bar::{render_footer_status_bar, render_launch_bar, LaunchBarAction, LaunchBarState};
 use modals::{
-    render_modals, ConfirmDeleteModal, EditAccountModal, ImportCookieModal, ModalAction,
-    PasswordSetupModal,
+    parse_bulk_login_lines, render_modals, BulkLoginEntry, BulkLoginModal, BulkLoginStatus,
+    ConfirmDeleteModal, EditAccountModal, ImportCookieModal, ModalAction, PasswordSetupModal,
 };
 use settings::{render_settings_tab, SettingsAction};
 use std::collections::{HashMap, HashSet};
@@ -85,6 +85,7 @@ pub struct RamMacApp {
     games_state: GamesViewState,
     launch_bar: LaunchBarState,
     import_modal: ImportCookieModal,
+    bulk_login_modal: BulkLoginModal,
     edit_modal: Option<EditAccountModal>,
     delete_modal: Option<ConfirmDeleteModal>,
     password_modal: PasswordSetupModal,
@@ -93,6 +94,9 @@ pub struct RamMacApp {
     status_text: String,
     last_toast: Option<ToastMessage>,
     browser_login_busy: bool,
+    refresh_status_busy: bool,
+    validate_sessions_busy: bool,
+    launch_busy: bool,
     roblox_update_busy: bool,
     app_update_check_busy: bool,
 
@@ -105,7 +109,6 @@ pub struct RamMacApp {
 #[cfg(feature = "demo-capture")]
 pub struct DemoCaptureConfig {
     pub tab: MainTab,
-    pub dark_mode: bool,
     pub output_path: std::path::PathBuf,
 }
 
@@ -123,7 +126,7 @@ impl RamMacApp {
         crate::instance_manager::ensure_multi_instance_ready();
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let config = load_config(&paths);
-        let theme = apply_macos_theme(&cc.egui_ctx, config.dark_mode);
+        let theme = apply_macos_theme(&cc.egui_ctx);
 
         let recent_games = load_games_list(&paths.recent_games_file);
         let pinned_games = load_games_list(&paths.pinned_games_file);
@@ -164,6 +167,7 @@ impl RamMacApp {
             games_state: GamesViewState::default(),
             launch_bar: LaunchBarState::default(),
             import_modal: ImportCookieModal::default(),
+            bulk_login_modal: BulkLoginModal::default(),
             edit_modal: None,
             delete_modal: None,
             password_modal: PasswordSetupModal::default(),
@@ -171,6 +175,9 @@ impl RamMacApp {
             status_text: "Ready".to_string(),
             last_toast: None,
             browser_login_busy: false,
+            refresh_status_busy: false,
+            validate_sessions_busy: false,
+            launch_busy: false,
             roblox_update_busy: false,
             app_update_check_busy: false,
             cmd_tx,
@@ -187,13 +194,12 @@ impl RamMacApp {
 
         egui_extras::install_image_loaders(&cc.egui_ctx);
         let config = AppConfig {
-            dark_mode: cfg.dark_mode,
             auto_relaunch_enabled: true,
             sort_mode: SortMode::GroupThenName,
             sort_ascending: true,
             ..Default::default()
         };
-        let theme = apply_macos_theme(&cc.egui_ctx, config.dark_mode);
+        let theme = apply_macos_theme(&cc.egui_ctx);
 
         let paths = AppPaths {
             instances_dir: PathBuf::from("~/Library/Application Support/romac/instances"),
@@ -505,6 +511,7 @@ impl RamMacApp {
             games_state: GamesViewState::default(),
             launch_bar,
             import_modal: ImportCookieModal::default(),
+            bulk_login_modal: BulkLoginModal::default(),
             edit_modal: None,
             delete_modal: None,
             password_modal: PasswordSetupModal::default(),
@@ -515,6 +522,9 @@ impl RamMacApp {
                 level: ToastLevel::Success,
             }),
             browser_login_busy: false,
+            refresh_status_busy: false,
+            validate_sessions_busy: false,
+            launch_busy: false,
             roblox_update_busy: false,
             app_update_check_busy: false,
             cmd_tx,
@@ -605,6 +615,7 @@ impl RamMacApp {
                 WorkerEvent::BrowserLoginFinished { result } => {
                     self.browser_login_busy = false;
                     self.status_text = "Ready".to_string();
+                    let bulk_idx = self.bulk_login_modal.current_idx;
                     match result {
                         Ok(Some(imported)) => {
                             let uname = imported.account.username.clone();
@@ -616,11 +627,88 @@ impl RamMacApp {
                             self.save_vault();
                             self.sync_worker_state();
                             self.push_toast(format!("Logged in as {uname}"), ToastLevel::Success);
+
+                            if let Some(idx) = bulk_idx {
+                                if let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) {
+                                    entry.status = BulkLoginStatus::Done(uname);
+                                    entry.password.zeroize();
+                                }
+                                if self.bulk_login_modal.stop_requested {
+                                    self.bulk_login_modal.stop_requested = false;
+                                    self.bulk_login_modal.current_idx = None;
+                                    self.bulk_login_modal.paused = false;
+                                } else if let Some(next_idx) =
+                                    self.bulk_login_modal.next_pending_index(idx + 1)
+                                {
+                                    self.launch_bulk_login_index(next_idx);
+                                } else {
+                                    self.bulk_login_modal.current_idx = None;
+                                    self.bulk_login_modal.paused = false;
+                                    self.push_toast(
+                                        format!(
+                                            "Bulk login finished: {}/{} account(s) added.",
+                                            self.bulk_login_modal.success_count(),
+                                            self.bulk_login_modal.entries.len()
+                                        ),
+                                        ToastLevel::Success,
+                                    );
+                                }
+                            }
                         }
                         Ok(None) => {
-                            self.push_toast("Browser login closed.", ToastLevel::Info);
+                            if let Some(idx) = bulk_idx {
+                                let was_stop = self.bulk_login_modal.stop_requested;
+                                let was_skip = self.bulk_login_modal.skip_requested;
+                                self.bulk_login_modal.stop_requested = false;
+                                self.bulk_login_modal.skip_requested = false;
+                                if was_stop {
+                                    if let Some(entry) =
+                                        self.bulk_login_modal.entries.get_mut(idx)
+                                    {
+                                        entry.status = BulkLoginStatus::Skipped;
+                                        entry.password.zeroize();
+                                    }
+                                    self.bulk_login_modal.current_idx = None;
+                                    self.bulk_login_modal.paused = false;
+                                    self.push_toast("Bulk login queue stopped.", ToastLevel::Info);
+                                } else if was_skip {
+                                    if let Some(entry) =
+                                        self.bulk_login_modal.entries.get_mut(idx)
+                                    {
+                                        entry.status = BulkLoginStatus::Skipped;
+                                        entry.password.zeroize();
+                                    }
+                                    if let Some(next_idx) =
+                                        self.bulk_login_modal.next_pending_index(idx + 1)
+                                    {
+                                        self.launch_bulk_login_index(next_idx);
+                                    } else {
+                                        self.bulk_login_modal.current_idx = None;
+                                        self.bulk_login_modal.paused = false;
+                                    }
+                                } else {
+                                    if let Some(entry) =
+                                        self.bulk_login_modal.entries.get_mut(idx)
+                                    {
+                                        entry.status = BulkLoginStatus::Pending;
+                                    }
+                                    self.bulk_login_modal.paused = true;
+                                    self.push_toast(
+                                        "Bulk login paused (window closed).",
+                                        ToastLevel::Info,
+                                    );
+                                }
+                            } else {
+                                self.push_toast("Browser login closed.", ToastLevel::Info);
+                            }
                         }
                         Err(err) => {
+                            if let Some(idx) = bulk_idx {
+                                if let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) {
+                                    entry.status = BulkLoginStatus::Failed(err.clone());
+                                }
+                                self.bulk_login_modal.paused = true;
+                            }
                             self.push_toast(format!("Browser login failed: {err}"), ToastLevel::Error);
                         }
                     }
@@ -707,6 +795,24 @@ impl RamMacApp {
                 WorkerEvent::RunningInstancesUpdated { running } => {
                     self.running = running;
                 }
+                WorkerEvent::RefreshFinished {
+                    validated_cookies,
+                    account_count,
+                } => {
+                    self.refresh_status_busy = false;
+                    if validated_cookies {
+                        self.validate_sessions_busy = false;
+                        self.push_toast(
+                            format!("Validated and refreshed {account_count} account(s)."),
+                            ToastLevel::Success,
+                        );
+                    } else {
+                        self.push_toast(
+                            format!("Refreshed status for {account_count} account(s)."),
+                            ToastLevel::Success,
+                        );
+                    }
+                }
                 WorkerEvent::AccountLaunched {
                     account_id,
                     launched_at,
@@ -731,6 +837,9 @@ impl RamMacApp {
                         self.sync_worker_state();
                     }
                     self.push_toast(error, ToastLevel::Error);
+                }
+                WorkerEvent::LaunchBatchFinished => {
+                    self.launch_busy = false;
                 }
                 WorkerEvent::ClonedBundlesListed { bundles } => {
                     self.cloned_bundles = bundles;
@@ -942,13 +1051,17 @@ impl RamMacApp {
         });
     }
 
-    fn trigger_launch_accounts(&self, target_accounts: Vec<Account>) {
+    fn trigger_launch_accounts(&mut self, target_accounts: Vec<Account>) {
         if target_accounts.is_empty() {
             let _ = self.cmd_tx.send(UiCommand::OpenBaseRoblox {
                 config: self.config.clone(),
             });
             return;
         }
+        if self.launch_busy {
+            return;
+        }
+        self.launch_busy = true;
         match self.launch_bar.mode {
             crate::app_state::LaunchBarMode::PlaceOrLink => {
                 let _ = self.cmd_tx.send(UiCommand::LaunchPlaceOrLink {
@@ -997,7 +1110,34 @@ impl RamMacApp {
 
     fn start_browser_login(&mut self) {
         self.browser_login_busy = true;
-        let _ = self.cmd_tx.send(UiCommand::StartBrowserLogin);
+        let _ = self.cmd_tx.send(UiCommand::StartBrowserLogin {
+            group: "Default".to_string(),
+            prefill: None,
+        });
+    }
+
+    fn launch_bulk_login_index(&mut self, idx: usize) {
+        let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) else {
+            self.bulk_login_modal.current_idx = None;
+            return;
+        };
+        entry.status = BulkLoginStatus::InProgress;
+        let prefill = if self.bulk_login_modal.auto_fill {
+            Some((entry.username.clone(), entry.password.clone()))
+        } else {
+            None
+        };
+        let group = if self.bulk_login_modal.group.trim().is_empty() {
+            "Default".to_string()
+        } else {
+            self.bulk_login_modal.group.trim().to_string()
+        };
+        self.bulk_login_modal.current_idx = Some(idx);
+        self.bulk_login_modal.paused = false;
+        self.bulk_login_modal.skip_requested = false;
+        self.bulk_login_modal.stop_requested = false;
+        self.browser_login_busy = true;
+        let _ = self.cmd_tx.send(UiCommand::StartBrowserLogin { group, prefill });
     }
 }
 
@@ -1203,11 +1343,14 @@ impl eframe::App for RamMacApp {
 
         // Top Unified Toolbar (3-zone layout with mathematically centered segmented tabs)
         egui::TopBottomPanel::top("top_toolbar")
-            .frame(chrome_panel_frame(&t))
-            .exact_height(52.0)
+            .frame(
+                chrome_panel_frame(&t)
+                    .stroke(Stroke::new(1.0_f32, t.border)),
+            )
+            .exact_height(54.0)
             .show(ctx, |ui| {
                 let bar_rect = ui.max_rect();
-                let seg_w = 258.0;
+                let seg_w = 256.0;
                 let half_seg = seg_w * 0.5;
 
                 // Left zone: App Title + Running Pill
@@ -1219,7 +1362,7 @@ impl eframe::App for RamMacApp {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(RichText::new("RoMac").size(15.0).strong());
                         let (pill_fg, pill_bg) = if self.running.is_empty() {
-                            (t.text_secondary, t.card)
+                            (t.text_muted, t.stripe)
                         } else {
                             (t.success, t.success.gamma_multiply(0.14))
                         };
@@ -1283,13 +1426,14 @@ impl eframe::App for RamMacApp {
                         });
                 });
 
-                // Right zone: Donate + Refresh + Import + Browser Login
+                // Right zone: Donate + Import + Browser Login (fits cleanly at 840px min width)
                 let right_rect = egui::Rect::from_min_max(
                     egui::pos2(bar_rect.center().x + half_seg + 8.0, bar_rect.min.y),
                     bar_rect.max,
                 );
                 ui.allocate_new_ui(egui::UiBuilder::new().max_rect(right_rect), |ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
                         if primary_button(ui, &t, "Browser Login", !self.browser_login_busy)
                             .clicked()
                         {
@@ -1297,12 +1441,6 @@ impl eframe::App for RamMacApp {
                         }
                         if secondary_button(ui, &t, "Import", true).clicked() {
                             self.open_import_cookie_modal();
-                        }
-                        if secondary_button(ui, &t, "Refresh", true).clicked() {
-                            let _ = self.cmd_tx.send(UiCommand::RefreshAll {
-                                accounts: self.accounts.clone(),
-                                validate_cookies: true,
-                            });
                         }
                         if donate_button(ui, &t, "Donate")
                             .on_hover_text("Support RoMac on Buy Me a Coffee")
@@ -1319,45 +1457,66 @@ impl eframe::App for RamMacApp {
                 });
             });
 
-        // Persistent Bottom Launch Bar
-        egui::TopBottomPanel::bottom("bottom_launch_bar")
-            .frame(
-                chrome_panel_frame(&t)
-                    .stroke(Stroke::new(1.0_f32, t.border)),
-            )
-            .show(ctx, |ui| {
-                let selected_count = self.accounts_state.selected_ids.len();
-                let bar_action = render_launch_bar(
-                    ui,
-                    &t,
-                    &mut self.launch_bar,
-                    &self.accounts,
-                    selected_count,
-                    &self.status_text,
-                    self.last_toast.as_ref(),
-                );
-                match bar_action {
-                    LaunchBarAction::None => {}
-                    LaunchBarAction::OpenBaseRoblox => {
-                        let _ = self.cmd_tx.send(UiCommand::OpenBaseRoblox {
-                            config: self.config.clone(),
-                        });
-                    }
-                    LaunchBarAction::OpenServers => {
-                        self.active_tab = MainTab::Games;
-                        self.games_state.sub_tab = crate::app_state::GamesSubTab::Servers;
-                        let input = self.launch_bar.place_input.trim().to_string();
-                        if !input.is_empty() {
-                            self.games_state.servers_place_input = input.clone();
-                            self.request_public_servers(&input, false);
+        // Context-aware bottom bar: Launch Bar on Accounts & Games, slim status bar on Settings
+        if self.active_tab == MainTab::Settings {
+            egui::TopBottomPanel::bottom("bottom_status_bar")
+                .frame(
+                    Frame::new()
+                        .fill(t.chrome)
+                        .stroke(Stroke::new(1.0_f32, t.border))
+                        .inner_margin(Margin::symmetric(16, 6)),
+                )
+                .exact_height(30.0)
+                .show(ctx, |ui| {
+                    render_footer_status_bar(
+                        ui,
+                        &t,
+                        self.launch_bar.resolved_place_label.as_ref(),
+                        &self.status_text,
+                        self.last_toast.as_ref(),
+                    );
+                });
+        } else {
+            egui::TopBottomPanel::bottom("bottom_launch_bar")
+                .frame(
+                    chrome_panel_frame(&t)
+                        .stroke(Stroke::new(1.0_f32, t.border)),
+                )
+                .show(ctx, |ui| {
+                    let selected_count = self.accounts_state.selected_ids.len();
+                    let bar_action = render_launch_bar(
+                        ui,
+                        &t,
+                        &mut self.launch_bar,
+                        &self.accounts,
+                        selected_count,
+                        self.launch_busy,
+                        &self.status_text,
+                        self.last_toast.as_ref(),
+                    );
+                    match bar_action {
+                        LaunchBarAction::None => {}
+                        LaunchBarAction::OpenBaseRoblox => {
+                            let _ = self.cmd_tx.send(UiCommand::OpenBaseRoblox {
+                                config: self.config.clone(),
+                            });
+                        }
+                        LaunchBarAction::OpenServers => {
+                            self.active_tab = MainTab::Games;
+                            self.games_state.sub_tab = crate::app_state::GamesSubTab::Servers;
+                            let input = self.launch_bar.place_input.trim().to_string();
+                            if !input.is_empty() {
+                                self.games_state.servers_place_input = input.clone();
+                                self.request_public_servers(&input, false);
+                            }
+                        }
+                        LaunchBarAction::LaunchPlaceOrLink | LaunchBarAction::FollowUser => {
+                            let selected = self.selected_accounts();
+                            self.trigger_launch_accounts(selected);
                         }
                     }
-                    LaunchBarAction::LaunchPlaceOrLink | LaunchBarAction::FollowUser => {
-                        let selected = self.selected_accounts();
-                        self.trigger_launch_accounts(selected);
-                    }
-                }
-            });
+                });
+        }
 
         // Main Central Panel
         egui::CentralPanel::default()
@@ -1389,13 +1548,36 @@ impl eframe::App for RamMacApp {
                             &self.running,
                             &self.textures,
                             self.browser_login_busy,
+                            self.refresh_status_busy,
+                            self.validate_sessions_busy,
+                            self.launch_busy,
                             &self.cmd_tx,
                             &mut request_image,
                         );
                         match act {
                             AccountsUiAction::None => {}
                             AccountsUiAction::OpenBrowserLogin => self.start_browser_login(),
+                            AccountsUiAction::OpenBulkLogin => {
+                                self.bulk_login_modal.open = true;
+                                if self.bulk_login_modal.group.trim().is_empty() {
+                                    self.bulk_login_modal.group = "Default".to_string();
+                                }
+                            }
                             AccountsUiAction::OpenImportCookie => self.open_import_cookie_modal(),
+                            AccountsUiAction::RefreshStatus => {
+                                self.refresh_status_busy = true;
+                                let _ = self.cmd_tx.send(UiCommand::RefreshAll {
+                                    accounts: self.accounts.clone(),
+                                    validate_cookies: false,
+                                });
+                            }
+                            AccountsUiAction::ValidateSessions => {
+                                self.validate_sessions_busy = true;
+                                let _ = self.cmd_tx.send(UiCommand::RefreshAll {
+                                    accounts: self.accounts.clone(),
+                                    validate_cookies: true,
+                                });
+                            }
                             AccountsUiAction::OpenEdit(aid) => {
                                 if let Some(acct) = self.accounts.iter().find(|a| a.id == aid) {
                                     self.edit_modal = Some(EditAccountModal {
@@ -1445,6 +1627,7 @@ impl eframe::App for RamMacApp {
                             &self.recent_games,
                             &self.pinned_games,
                             self.accounts_state.selected_ids.len(),
+                            self.launch_busy,
                             &self.textures,
                             &self.cmd_tx,
                             &mut request_image,
@@ -1598,7 +1781,6 @@ impl eframe::App for RamMacApp {
                                 }
                             }
                             SettingsAction::SaveConfig => {
-                                self.theme = apply_macos_theme(ctx, self.config.dark_mode);
                                 let _ = save_config(&self.paths, &self.config);
                                 self.sync_worker_state();
                             }
@@ -1701,6 +1883,7 @@ impl eframe::App for RamMacApp {
             ctx,
             &t,
             &mut self.import_modal,
+            &mut self.bulk_login_modal,
             &mut self.edit_modal,
             &mut self.delete_modal,
             &mut self.password_modal,
@@ -1835,6 +2018,68 @@ impl eframe::App for RamMacApp {
                     format!("Skipped update notification for {tag}."),
                     ToastLevel::Info,
                 );
+            }
+            ModalAction::StartBulkLoginQueue => {
+                let parsed = parse_bulk_login_lines(&self.bulk_login_modal.raw_input);
+                self.bulk_login_modal.raw_input.zeroize();
+                self.bulk_login_modal.entries = parsed
+                    .into_iter()
+                    .map(|(username, password)| BulkLoginEntry {
+                        username,
+                        password,
+                        status: BulkLoginStatus::Pending,
+                    })
+                    .collect();
+                if !self.bulk_login_modal.entries.is_empty() {
+                    self.launch_bulk_login_index(0);
+                }
+            }
+            ModalAction::BulkLoginLaunchCurrent => {
+                if let Some(idx) = self.bulk_login_modal.current_idx {
+                    self.launch_bulk_login_index(idx);
+                }
+            }
+            ModalAction::BulkLoginSkipCurrent => {
+                if let Some(idx) = self.bulk_login_modal.current_idx {
+                    if self.browser_login_busy {
+                        self.bulk_login_modal.skip_requested = true;
+                        let _ = self.cmd_tx.send(UiCommand::CancelBrowserLogin);
+                    } else {
+                        if let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) {
+                            entry.status = BulkLoginStatus::Skipped;
+                            entry.password.zeroize();
+                        }
+                        if let Some(next_idx) = self.bulk_login_modal.next_pending_index(idx + 1) {
+                            self.launch_bulk_login_index(next_idx);
+                        } else {
+                            self.bulk_login_modal.current_idx = None;
+                            self.bulk_login_modal.paused = false;
+                        }
+                    }
+                }
+            }
+            ModalAction::BulkLoginStopQueue => {
+                if self.browser_login_busy {
+                    self.bulk_login_modal.stop_requested = true;
+                    let _ = self.cmd_tx.send(UiCommand::CancelBrowserLogin);
+                } else {
+                    if let Some(idx) = self.bulk_login_modal.current_idx {
+                        if let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) {
+                            if matches!(entry.status, BulkLoginStatus::Pending | BulkLoginStatus::InProgress)
+                            {
+                                entry.status = BulkLoginStatus::Skipped;
+                                entry.password.zeroize();
+                            }
+                        }
+                    }
+                    self.bulk_login_modal.current_idx = None;
+                    self.bulk_login_modal.paused = false;
+                    self.push_toast("Bulk login queue stopped.", ToastLevel::Info);
+                }
+            }
+            ModalAction::CopyToClipboard(val) => {
+                ctx.copy_text(val);
+                self.push_toast("Copied to clipboard.", ToastLevel::Info);
             }
         }
     }

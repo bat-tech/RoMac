@@ -2,10 +2,11 @@ use crate::app_state::UiCommand;
 use crate::instance_manager::{sanitize_id, RunningInstance};
 use crate::models::{sort_accounts, Account, AppConfig, PresenceInfo, PresenceType, SortMode};
 use crate::ui::theme::{
-    card_frame, danger_button, primary_button, secondary_button, status_dot, status_pill,
-    styled_text_edit, ThemeColors,
+    card_frame, danger_button, ghost_button, ghost_danger_button, inline_status_dot_label,
+    inline_tag, primary_button, secondary_button, status_dot, status_pill, styled_text_edit,
+    table_container_frame, tinted_accent_button, ThemeColors,
 };
-use egui::{Align, Layout, RichText, Ui};
+use egui::{Align, Layout, RichText, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -28,11 +29,14 @@ impl Default for AccountsViewState {
 pub enum AccountsUiAction {
     None,
     OpenBrowserLogin,
+    OpenBulkLogin,
     OpenImportCookie,
     OpenEdit(String),
     OpenDelete(String),
     LaunchSingle(Account),
     KillSelected(Vec<String>),
+    RefreshStatus,
+    ValidateSessions,
     SaveVaultAndSync,
     SaveConfigAndSync,
 }
@@ -48,6 +52,9 @@ pub fn render_accounts_tab(
     running: &HashMap<String, RunningInstance>,
     textures: &HashMap<String, egui::TextureHandle>,
     browser_login_busy: bool,
+    refresh_status_busy: bool,
+    validate_sessions_busy: bool,
+    launch_busy: bool,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
     request_image: &mut dyn FnMut(&str),
 ) -> AccountsUiAction {
@@ -106,17 +113,123 @@ pub fn render_accounts_tab(
         .map(|a| a.id.clone())
         .collect();
 
-    // Clean single-row utility bar on a single horizontal centerline
+    // Strip 1: Accounts Menu / Action Bar
     ui.allocate_ui_with_layout(
-        egui::vec2(ui.available_width(), 32.0),
+        egui::vec2(ui.available_width(), 30.0),
         Layout::left_to_right(Align::Center),
         |ui| {
-            ui.add(styled_text_edit(&mut state.search_query, 185.0, "Search accounts..."));
+            ui.label(RichText::new("Accounts").size(15.0).strong());
+            let total = accounts.len();
+            let summary = if selected_count > 0 {
+                format!("{total} total  ·  {selected_count} selected")
+            } else {
+                format!("{total} total")
+            };
+            ui.label(RichText::new(summary).small().color(t.text_muted));
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if danger_button(
+                    ui,
+                    t,
+                    &format!("Kill All ({})", running.len()),
+                    !running.is_empty(),
+                )
+                .clicked()
+                {
+                    let _ = cmd_tx.send(UiCommand::KillAll);
+                }
+
+                if danger_button(
+                    ui,
+                    t,
+                    &format!("Kill ({})", selected_running_ids.len()),
+                    !selected_running_ids.is_empty(),
+                )
+                .clicked()
+                {
+                    action = AccountsUiAction::KillSelected(selected_running_ids);
+                }
+
+                let mut auto_rl = config.auto_relaunch_enabled;
+                if ui
+                    .checkbox(&mut auto_rl, "Auto-Relaunch")
+                    .on_hover_text(
+                        "Automatically relaunch accounts with Relaunch enabled if they exit or disconnect",
+                    )
+                    .changed()
+                {
+                    config.auto_relaunch_enabled = auto_rl;
+                    action = AccountsUiAction::SaveConfigAndSync;
+                }
+
+                let validate_label = if validate_sessions_busy {
+                    "Validating..."
+                } else {
+                    "Validate"
+                };
+                if ghost_button(
+                    ui,
+                    t,
+                    validate_label,
+                    !accounts.is_empty() && !validate_sessions_busy && !refresh_status_busy,
+                )
+                .on_hover_text("Re-check every account's .ROBLOSECURITY session cookie")
+                .clicked()
+                {
+                    action = AccountsUiAction::ValidateSessions;
+                }
+
+                if secondary_button(
+                    ui,
+                    t,
+                    "Bulk Login",
+                    !browser_login_busy,
+                )
+                .on_hover_text("Log in to multiple username:password accounts sequentially")
+                .clicked()
+                {
+                    action = AccountsUiAction::OpenBulkLogin;
+                }
+
+                let refresh_label = if refresh_status_busy {
+                    "Refreshing..."
+                } else {
+                    "Refresh Status"
+                };
+                if secondary_button(
+                    ui,
+                    t,
+                    refresh_label,
+                    !accounts.is_empty() && !refresh_status_busy,
+                )
+                .on_hover_text(
+                    "Refresh online presence, running instances, and avatars for all accounts",
+                )
+                .clicked()
+                {
+                    action = AccountsUiAction::RefreshStatus;
+                }
+
+                if refresh_status_busy || validate_sessions_busy {
+                    ui.spinner();
+                }
+            });
+        },
+    );
+
+    ui.add_space(4.0);
+
+    // Strip 2: Filter & Selection Bar
+    ui.allocate_ui_with_layout(
+        egui::vec2(ui.available_width(), 30.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add(styled_text_edit(&mut state.search_query, 190.0, "Search accounts..."));
 
             egui::ComboBox::from_id_salt("group_filter_combo")
                 .selected_text(format!("Group: {}", state.group_filter))
                 .height(28.0)
-                .width(118.0)
+                .width(116.0)
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut state.group_filter, "All".to_string(), "All");
                     for g in &groups {
@@ -150,55 +263,20 @@ pub fn render_accounts_tab(
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if danger_button(
-                    ui,
-                    t,
-                    &format!("Kill All ({})", running.len()),
-                    !running.is_empty(),
-                )
-                .clicked()
-                {
-                    let _ = cmd_tx.send(UiCommand::KillAll);
-                }
-
-                if danger_button(
-                    ui,
-                    t,
-                    &format!("Kill ({})", selected_running_ids.len()),
-                    !selected_running_ids.is_empty(),
-                )
-                .clicked()
-                {
-                    action = AccountsUiAction::KillSelected(selected_running_ids);
-                }
-
-                if secondary_button(ui, t, "Clear", selected_count > 0).clicked() {
+                if ghost_button(ui, t, "Clear", selected_count > 0).clicked() {
                     state.selected_ids.clear();
                 }
 
-                if secondary_button(ui, t, "Select All", !filtered.is_empty()).clicked() {
+                if ghost_button(ui, t, "Select All", !filtered.is_empty()).clicked() {
                     for a in &filtered {
                         state.selected_ids.insert(a.id.clone());
                     }
-                }
-
-                let mut auto_rl = config.auto_relaunch_enabled;
-                if ui
-                    .checkbox(&mut auto_rl, "Auto-Relaunch")
-                    .on_hover_text(
-                        "Automatically relaunch accounts with Relaunch enabled if they exit or disconnect",
-                    )
-                    .changed()
-                {
-                    config.auto_relaunch_enabled = auto_rl;
-                    action = AccountsUiAction::SaveConfigAndSync;
                 }
             });
         },
     );
 
     ui.add_space(6.0);
-    ui.separator();
 
     if accounts.is_empty() {
         let avail = ui.available_size();
@@ -220,7 +298,7 @@ pub fn render_accounts_tab(
                         );
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
-                            let btn_w = (ui.available_width() - 8.0) * 0.5;
+                            let btn_w = (ui.available_width() - 16.0) / 3.0;
                             if ui
                                 .allocate_ui(egui::vec2(btn_w, 30.0), |ui| {
                                     primary_button(
@@ -234,6 +312,20 @@ pub fn render_accounts_tab(
                                 .clicked()
                             {
                                 action = AccountsUiAction::OpenBrowserLogin;
+                            }
+                            if ui
+                                .allocate_ui(egui::vec2(btn_w, 30.0), |ui| {
+                                    secondary_button(
+                                        ui,
+                                        t,
+                                        "Bulk Login",
+                                        !browser_login_busy,
+                                    )
+                                })
+                                .inner
+                                .clicked()
+                            {
+                                action = AccountsUiAction::OpenBulkLogin;
                             }
                             if ui
                                 .allocate_ui(egui::vec2(btn_w, 30.0), |ui| {
@@ -272,175 +364,222 @@ pub fn render_accounts_tab(
 
     let mut toggle_relaunch_id: Option<(String, bool)> = None;
 
-    ui.scope(|ui| {
-        ui.visuals_mut().selection.bg_fill = t.accent.gamma_multiply(0.16);
-        TableBuilder::new(ui)
-            .striped(true)
-            .resizable(false)
-            .sense(egui::Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-        .column(Column::exact(40.0)) // Checkbox
-        .column(Column::remainder().at_least(210.0)) // Account
-        .column(Column::exact(110.0)) // Group
-        .column(Column::remainder().at_least(185.0)) // Presence
-        .column(Column::exact(100.0)) // Session
-        .column(Column::exact(80.0)) // Relaunch
-        .column(Column::exact(248.0)) // Actions
-        .header(30.0, |mut header| {
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    let all_vis_selected = !filtered.is_empty()
-                        && filtered.iter().all(|a| state.selected_ids.contains(&a.id));
-                    let mut hdr_checked = all_vis_selected;
-                    if ui.checkbox(&mut hdr_checked, "").changed() {
-                        if hdr_checked {
-                            for a in &filtered {
-                                state.selected_ids.insert(a.id.clone());
-                            }
-                        } else {
-                            for a in &filtered {
-                                state.selected_ids.remove(&a.id);
-                            }
-                        }
-                    }
-                });
-            });
-            header.col(|ui| {
-                ui.label(RichText::new("Account").small().color(t.text_secondary));
-            });
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Group").small().color(t.text_secondary));
-                });
-            });
-            header.col(|ui| {
-                ui.label(RichText::new("Presence").small().color(t.text_secondary));
-            });
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Session").small().color(t.text_secondary));
-                });
-            });
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Relaunch").small().color(t.text_secondary));
-                });
-            });
-            header.col(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("Actions").small().color(t.text_secondary));
-                });
-            });
-        })
-        .body(|body| {
-            body.rows(48.0, filtered.len(), |mut row| {
-                let acct = &filtered[row.index()];
-                let presence = presences.get(&acct.id);
-                let running_inst = running.get(&sanitize_id(&acct.id));
-                let was_selected = state.selected_ids.contains(&acct.id);
-                row.set_selected(was_selected);
-                let mut cell_handled_click = false;
-
-                // 1. Centered Checkbox
-                row.col(|ui| {
-                    ui.centered_and_justified(|ui| {
-                        let mut is_sel = was_selected;
-                        let cb = ui.checkbox(&mut is_sel, "");
-                        if cb.changed() {
-                            if is_sel {
-                                state.selected_ids.insert(acct.id.clone());
-                            } else {
-                                state.selected_ids.remove(&acct.id);
-                            }
-                        }
-                        if cb.clicked() || cb.changed() {
-                            cell_handled_click = true;
-                        }
-                    });
-                });
-
-                // 2. Avatar + Username + Alias / Notes (vertically centered)
-                row.col(|ui| {
-                    if let Some(url) = &acct.avatar_url {
-                        if let Some(tex) = textures.get(url) {
-                            ui.image((tex.id(), egui::vec2(28.0, 28.0)));
-                        } else {
-                            request_image(url);
-                            draw_avatar_placeholder(ui, t, &acct.username);
-                        }
-                    } else {
-                        draw_avatar_placeholder(ui, t, &acct.username);
-                    }
-
-                    if acct.description.trim().is_empty() {
-                        ui.label(RichText::new(&acct.username).strong());
-                        if !acct.alias.trim().is_empty() {
-                            ui.label(
-                                RichText::new(format!("· {}", acct.alias))
-                                    .small()
-                                    .color(t.accent),
-                            );
-                        }
-                    } else {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 32.0),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&acct.username).strong());
-                                    if !acct.alias.trim().is_empty() {
-                                        ui.label(
-                                            RichText::new(format!("· {}", acct.alias))
-                                                .small()
-                                                .color(t.accent),
-                                        );
+    table_container_frame(t).show(ui, |ui| {
+        ui.scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = t.accent.gamma_multiply(0.14);
+            ui.visuals_mut().selection.stroke = Stroke::new(1.0_f32, t.text_primary);
+            TableBuilder::new(ui)
+                .striped(true)
+                .resizable(false)
+                .sense(egui::Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(40.0)) // Checkbox
+                .column(Column::remainder().at_least(210.0)) // Account
+                .column(Column::exact(96.0)) // Group
+                .column(Column::remainder().at_least(185.0)) // Presence
+                .column(Column::exact(90.0)) // Session
+                .column(Column::exact(72.0)) // Relaunch
+                .column(Column::exact(224.0)) // Actions
+                .header(32.0, |mut header| {
+                    header.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            let all_vis_selected = !filtered.is_empty()
+                                && filtered.iter().all(|a| state.selected_ids.contains(&a.id));
+                            let mut hdr_checked = all_vis_selected;
+                            if ui.checkbox(&mut hdr_checked, "").changed() {
+                                if hdr_checked {
+                                    for a in &filtered {
+                                        state.selected_ids.insert(a.id.clone());
                                     }
-                                });
-                                ui.label(
-                                    RichText::new(&acct.description)
-                                        .small()
-                                        .color(t.text_muted),
-                                );
-                            },
-                        );
-                    }
-                });
-
-                // 3. Centered Group Pill
-                row.col(|ui| {
-                    ui.centered_and_justified(|ui| {
-                        status_pill(ui, &acct.group, t.text_secondary, t.chrome);
+                                } else {
+                                    for a in &filtered {
+                                        state.selected_ids.remove(&a.id);
+                                    }
+                                }
+                            }
+                        });
                     });
-                });
+                    header.col(|ui| {
+                        ui.label(RichText::new("Account").small().color(t.text_muted));
+                    });
+                    header.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("Group").small().color(t.text_muted));
+                        });
+                    });
+                    header.col(|ui| {
+                        ui.label(RichText::new("Presence").small().color(t.text_muted));
+                    });
+                    header.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("Session").small().color(t.text_muted));
+                        });
+                    });
+                    header.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            ui.label(RichText::new("Relaunch").small().color(t.text_muted));
+                        });
+                    });
+                    header.col(|ui| {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            ui.label(RichText::new("Actions").small().color(t.text_muted));
+                        });
+                    });
+                })
+                .body(|body| {
+                    body.rows(52.0, filtered.len(), |mut row| {
+                        let acct = &filtered[row.index()];
+                        let presence = presences.get(&acct.id);
+                        let running_inst = running.get(&sanitize_id(&acct.id));
+                        let was_selected = state.selected_ids.contains(&acct.id);
+                        row.set_selected(was_selected);
+                        let mut cell_handled_click = false;
 
-                // 4. Status Dot + Presence + Running PID (vertically centered)
-                row.col(|ui| {
-                    let p_type = presence
-                        .map(|p| p.presence_type)
-                        .unwrap_or(PresenceType::Offline);
-                    let dot_color = match p_type {
-                        PresenceType::InGame => t.success,
-                        PresenceType::Online => t.accent,
-                        PresenceType::InStudio => t.warning,
-                        _ => t.text_muted,
-                    };
-                    let game_location = presence
-                        .filter(|p| {
-                            p.presence_type == PresenceType::InGame
-                                && !p.last_location.trim().is_empty()
-                        })
-                        .map(|p| p.last_location.as_str());
+                        // 1. Centered Checkbox
+                        row.col(|ui| {
+                            ui.centered_and_justified(|ui| {
+                                let mut is_sel = was_selected;
+                                let cb = ui.checkbox(&mut is_sel, "");
+                                if cb.changed() {
+                                    if is_sel {
+                                        state.selected_ids.insert(acct.id.clone());
+                                    } else {
+                                        state.selected_ids.remove(&acct.id);
+                                    }
+                                }
+                                if cb.clicked() || cb.changed() {
+                                    cell_handled_click = true;
+                                }
+                            });
+                        });
 
-                    if let Some(loc) = game_location {
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 34.0),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
+                        // 2. Avatar + Username + Alias / Notes
+                        row.col(|ui| {
+                            if let Some(url) = &acct.avatar_url {
+                                if let Some(tex) = textures.get(url) {
+                                    ui.image((tex.id(), egui::vec2(30.0, 30.0)));
+                                } else {
+                                    request_image(url);
+                                    draw_avatar_placeholder(ui, t, &acct.username);
+                                }
+                            } else {
+                                draw_avatar_placeholder(ui, t, &acct.username);
+                            }
+
+                            if acct.description.trim().is_empty() {
+                                ui.label(RichText::new(&acct.username).strong().color(t.text_primary));
+                                if !acct.alias.trim().is_empty() {
+                                    ui.label(
+                                        RichText::new(format!("· {}", acct.alias))
+                                            .small()
+                                            .color(t.text_secondary),
+                                    );
+                                }
+                            } else {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 34.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(&acct.username)
+                                                    .strong()
+                                                    .color(t.text_primary),
+                                            );
+                                            if !acct.alias.trim().is_empty() {
+                                                ui.label(
+                                                    RichText::new(format!("· {}", acct.alias))
+                                                        .small()
+                                                        .color(t.text_secondary),
+                                                );
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(&acct.description)
+                                                .small()
+                                                .color(t.text_muted),
+                                        );
+                                    },
+                                );
+                            }
+                        });
+
+                        // 3. Quiet understated Group tag (exact-sized, centered in cell)
+                        row.col(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(((ui.available_height() - 20.0) * 0.5).max(0.0));
+                                inline_tag(
+                                    ui,
+                                    &acct.group,
+                                    t.text_secondary,
+                                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                                );
+                            });
+                        });
+
+                        // 4. Status Dot + Presence + Running PID
+                        row.col(|ui| {
+                            let p_type = presence
+                                .map(|p| p.presence_type)
+                                .unwrap_or(PresenceType::Offline);
+                            let dot_color = match p_type {
+                                PresenceType::InGame => t.success,
+                                PresenceType::Online => t.accent,
+                                PresenceType::InStudio => t.warning,
+                                _ => t.text_muted,
+                            };
+                            let game_location = presence
+                                .filter(|p| {
+                                    p.presence_type == PresenceType::InGame
+                                        && !p.last_location.trim().is_empty()
+                                })
+                                .map(|p| p.last_location.as_str());
+
+                            if let Some(loc) = game_location {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(ui.available_width(), 34.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            status_dot(ui, dot_color);
+                                            ui.label(
+                                                RichText::new(p_type.label())
+                                                    .color(t.text_primary),
+                                            );
+                                            if let Some(inst) = running_inst {
+                                                status_pill(
+                                                    ui,
+                                                    &format!("PID {}", inst.pid),
+                                                    t.success,
+                                                    t.success.gamma_multiply(0.14),
+                                                )
+                                                .on_hover_text(
+                                                    inst.clone_path.display().to_string(),
+                                                );
+                                            }
+                                        });
+                                        ui.label(
+                                            RichText::new(loc).small().color(t.text_secondary),
+                                        );
+                                    },
+                                );
+                            } else {
                                 ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
                                     status_dot(ui, dot_color);
-                                    ui.label(p_type.label());
+                                    ui.label(
+                                        RichText::new(p_type.label()).color(
+                                            if p_type == PresenceType::Offline {
+                                                t.text_secondary
+                                            } else {
+                                                t.text_primary
+                                            },
+                                        ),
+                                    );
                                     if let Some(inst) = running_inst {
                                         status_pill(
                                             ui,
@@ -451,89 +590,88 @@ pub fn render_accounts_tab(
                                         .on_hover_text(inst.clone_path.display().to_string());
                                     }
                                 });
-                                ui.label(RichText::new(loc).small().color(t.text_secondary));
-                            },
-                        );
-                    } else {
-                        status_dot(ui, dot_color);
-                        ui.label(p_type.label());
-                        if let Some(inst) = running_inst {
-                            status_pill(
-                                ui,
-                                &format!("PID {}", inst.pid),
-                                t.success,
-                                t.success.gamma_multiply(0.14),
-                            )
-                            .on_hover_text(inst.clone_path.display().to_string());
-                        }
-                    }
-                });
+                            }
+                        });
 
-                // 5. Centered Session / Cookie Health Pill
-                row.col(|ui| {
-                    ui.centered_and_justified(|ui| {
-                        if !acct.cookie_valid {
-                            status_pill(ui, "Expired", t.danger, t.danger.gamma_multiply(0.14));
-                        } else if acct.is_cookie_stale(config.cookie_warning_days) {
-                            let age = (chrono::Utc::now() - acct.added_at).num_days();
-                            status_pill(
-                                ui,
-                                &format!("{age}d old"),
-                                t.warning,
-                                t.warning.gamma_multiply(0.14),
-                            );
-                        } else {
-                            status_pill(ui, "Valid", t.success, t.success.gamma_multiply(0.12));
+                        // 5. Session Health (quiet dot for Valid, pill for alerts)
+                        row.col(|ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space(((ui.available_height() - 20.0) * 0.5).max(0.0));
+                                if !acct.cookie_valid {
+                                    status_pill(
+                                        ui,
+                                        "Expired",
+                                        t.danger,
+                                        t.danger.gamma_multiply(0.14),
+                                    );
+                                } else if acct.is_cookie_stale(config.cookie_warning_days) {
+                                    let age = (chrono::Utc::now() - acct.added_at).num_days();
+                                    status_pill(
+                                        ui,
+                                        &format!("{age}d old"),
+                                        t.warning,
+                                        t.warning.gamma_multiply(0.14),
+                                    );
+                                } else {
+                                    inline_status_dot_label(
+                                        ui,
+                                        t.success,
+                                        "Valid",
+                                        t.text_secondary,
+                                    );
+                                }
+                            });
+                        });
+
+                        // 6. Centered Auto-Relaunch Checkbox
+                        row.col(|ui| {
+                            ui.centered_and_justified(|ui| {
+                                let mut auto_rl = acct.auto_relaunch;
+                                let rl_cb = ui.checkbox(&mut auto_rl, "");
+                                if rl_cb.changed() {
+                                    toggle_relaunch_id = Some((acct.id.clone(), auto_rl));
+                                }
+                                if rl_cb.clicked() || rl_cb.changed() {
+                                    cell_handled_click = true;
+                                }
+                            });
+                        });
+
+                        // 7. Quiet Right-Aligned Row Actions
+                        row.col(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.add_space(12.0);
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                if ghost_danger_button(ui, t, "Del", true).clicked() {
+                                    cell_handled_click = true;
+                                    action = AccountsUiAction::OpenDelete(acct.id.clone());
+                                }
+                                if ghost_button(ui, t, "Edit", true).clicked() {
+                                    cell_handled_click = true;
+                                    action = AccountsUiAction::OpenEdit(acct.id.clone());
+                                }
+                                if running_inst.is_some()
+                                    && danger_button(ui, t, "Kill", true).clicked()
+                                {
+                                    cell_handled_click = true;
+                                    action = AccountsUiAction::KillSelected(vec![acct.id.clone()]);
+                                }
+                                if tinted_accent_button(ui, t, "Launch", !launch_busy).clicked() {
+                                    cell_handled_click = true;
+                                    action = AccountsUiAction::LaunchSingle(acct.clone());
+                                }
+                            });
+                        });
+
+                        if !cell_handled_click && row.response().clicked() {
+                            if was_selected {
+                                state.selected_ids.remove(&acct.id);
+                            } else {
+                                state.selected_ids.insert(acct.id.clone());
+                            }
                         }
                     });
                 });
-
-                // 6. Centered Auto-Relaunch Checkbox
-                row.col(|ui| {
-                    ui.centered_and_justified(|ui| {
-                        let mut auto_rl = acct.auto_relaunch;
-                        let rl_cb = ui.checkbox(&mut auto_rl, "");
-                        if rl_cb.changed() {
-                            toggle_relaunch_id = Some((acct.id.clone(), auto_rl));
-                        }
-                        if rl_cb.clicked() || rl_cb.changed() {
-                            cell_handled_click = true;
-                        }
-                    });
-                });
-
-                // 7. Right-Aligned Row Actions
-                row.col(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if secondary_button(ui, t, "Del", true).clicked() {
-                            cell_handled_click = true;
-                            action = AccountsUiAction::OpenDelete(acct.id.clone());
-                        }
-                        if secondary_button(ui, t, "Edit", true).clicked() {
-                            cell_handled_click = true;
-                            action = AccountsUiAction::OpenEdit(acct.id.clone());
-                        }
-                        if running_inst.is_some()
-                            && danger_button(ui, t, "Kill", true).clicked()
-                        {
-                            cell_handled_click = true;
-                            action = AccountsUiAction::KillSelected(vec![acct.id.clone()]);
-                        }
-                        if primary_button(ui, t, "Launch", true).clicked() {
-                            cell_handled_click = true;
-                            action = AccountsUiAction::LaunchSingle(acct.clone());
-                        }
-                    });
-                });
-
-                if !cell_handled_click && row.response().clicked() {
-                    if was_selected {
-                        state.selected_ids.remove(&acct.id);
-                    } else {
-                        state.selected_ids.insert(acct.id.clone());
-                    }
-                }
-            });
         });
     });
 
@@ -557,10 +695,10 @@ fn draw_avatar_placeholder(ui: &mut Ui, t: &ThemeColors, username: &str) {
         .unwrap_or('?')
         .to_ascii_uppercase()
         .to_string();
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
-    ui.painter().circle_filled(rect.center(), 14.0, t.chrome);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+    ui.painter().circle_filled(rect.center(), 15.0, t.chrome);
     ui.painter()
-        .circle_stroke(rect.center(), 14.0, egui::Stroke::new(1.0_f32, t.border));
+        .circle_stroke(rect.center(), 15.0, Stroke::new(1.0_f32, t.border));
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,

@@ -1,8 +1,8 @@
 use crate::app_state::{GamesSubTab, UiCommand};
 use crate::models::{Account, GameInfo, PublicServerInfo, ServerListMode, ServerSortOrder};
 use crate::ui::theme::{
-    card_frame, primary_button, secondary_button, segmented_tab_button, status_pill,
-    styled_text_edit, ThemeColors,
+    card_frame, format_count, ghost_button, primary_button, secondary_button, segmented_tab_button,
+    status_pill, styled_text_edit, table_container_frame, tinted_accent_button, ThemeColors,
 };
 use egui::{Align, CornerRadius, Frame, Layout, Margin, RichText, Stroke, Ui};
 use egui_extras::{Column, TableBuilder};
@@ -92,6 +92,7 @@ pub fn render_games_tab(
     recent_games: &[GameInfo],
     pinned_games: &[GameInfo],
     selected_count: usize,
+    launch_busy: bool,
     textures: &HashMap<String, egui::TextureHandle>,
     cmd_tx: &tokio::sync::mpsc::UnboundedSender<UiCommand>,
     request_image: &mut dyn FnMut(&str),
@@ -186,9 +187,16 @@ pub fn render_games_tab(
                         );
                         ui.add_space(4.0);
                         for game in pinned_games {
-                            if let Some(a) =
-                                render_game_row(ui, t, game, true, true, textures, request_image)
-                            {
+                            if let Some(a) = render_game_row(
+                                ui,
+                                t,
+                                game,
+                                true,
+                                true,
+                                launch_busy,
+                                textures,
+                                request_image,
+                            ) {
                                 action = a;
                             }
                             ui.add_space(4.0);
@@ -213,6 +221,7 @@ pub fn render_games_tab(
                                 game,
                                 is_pinned,
                                 false,
+                                launch_busy,
                                 textures,
                                 request_image,
                             ) {
@@ -300,6 +309,7 @@ pub fn render_games_tab(
                                         game,
                                         is_pinned,
                                         false,
+                                        launch_busy,
                                         textures,
                                         request_image,
                                     ) {
@@ -374,6 +384,7 @@ pub fn render_games_tab(
                                 game,
                                 is_pinned,
                                 false,
+                                launch_busy,
                                 textures,
                                 request_image,
                             ) {
@@ -385,7 +396,7 @@ pub fn render_games_tab(
             }
         }
         GamesSubTab::Servers => {
-            action = render_servers_sub_tab(ui, t, state, accounts, selected_count);
+            action = render_servers_sub_tab(ui, t, state, accounts, selected_count, launch_busy);
         }
     }
 
@@ -398,6 +409,7 @@ fn render_servers_sub_tab(
     state: &mut GamesViewState,
     accounts: &[Account],
     selected_count: usize,
+    launch_busy: bool,
 ) -> GamesUiAction {
     let mut action = GamesUiAction::None;
 
@@ -715,209 +727,216 @@ fn render_servers_sub_tab(
         40.0
     };
 
-    TableBuilder::new(ui)
-        .striped(true)
-        .resizable(false)
-        .cell_layout(Layout::left_to_right(Align::Center))
-        .column(Column::exact(112.0)) // Players
-        .column(Column::exact(84.0)) // Ping
-        .column(Column::exact(76.0)) // FPS
-        .column(Column::remainder().at_least(210.0)) // Server / Job ID
-        .column(Column::exact(190.0)) // Actions
-        .header(28.0, |mut header| {
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Players").small().color(t.text_secondary));
-                });
-            });
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("Ping").small().color(t.text_secondary));
-                });
-            });
-            header.col(|ui| {
-                ui.centered_and_justified(|ui| {
-                    ui.label(RichText::new("FPS").small().color(t.text_secondary));
-                });
-            });
-            header.col(|ui| {
-                ui.label(RichText::new("Server / Job ID").small().color(t.text_secondary));
-            });
-            header.col(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new("Actions").small().color(t.text_secondary));
-                });
-            });
-        })
-        .body(|body| {
-            body.rows(row_height, filtered.len(), |mut row| {
-                let srv = filtered[row.index()];
-
-                row.col(|ui| {
+    table_container_frame(t).show(ui, |ui| {
+        TableBuilder::new(ui)
+            .striped(true)
+            .resizable(false)
+            .cell_layout(Layout::left_to_right(Align::Center))
+            .column(Column::exact(112.0)) // Players
+            .column(Column::exact(84.0)) // Ping
+            .column(Column::exact(76.0)) // FPS
+            .column(Column::remainder().at_least(210.0)) // Server / Job ID
+            .column(Column::exact(198.0)) // Actions
+            .header(30.0, |mut header| {
+                header.col(|ui| {
                     ui.centered_and_justified(|ui| {
-                        if srv.max_players == 0 && srv.playing == 0 && !srv.friends.is_empty() {
-                            status_pill(
-                                ui,
-                                "In Game",
-                                t.accent,
-                                t.accent.gamma_multiply(0.14),
-                            );
-                        } else {
-                            let color = if srv.max_players > 0 && srv.playing >= srv.max_players {
-                                t.danger
-                            } else if srv.max_players > 0 && srv.playing * 10 >= srv.max_players * 8
-                            {
-                                t.warning
-                            } else {
-                                t.success
-                            };
-                            status_pill(
-                                ui,
-                                &format!("{} / {}", srv.playing, srv.max_players),
-                                color,
-                                color.gamma_multiply(0.14),
-                            );
-                        }
+                        ui.label(RichText::new("Players").small().color(t.text_muted));
                     });
                 });
-
-                row.col(|ui| {
+                header.col(|ui| {
                     ui.centered_and_justified(|ui| {
-                        let txt = srv
-                            .ping
-                            .map(|p| format!("{p} ms"))
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.label(RichText::new(txt).color(t.text_secondary));
+                        ui.label(RichText::new("Ping").small().color(t.text_muted));
                     });
                 });
-
-                row.col(|ui| {
+                header.col(|ui| {
                     ui.centered_and_justified(|ui| {
-                        let txt = srv
-                            .fps
-                            .map(|f| format!("{f:.1}"))
-                            .unwrap_or_else(|| "—".to_string());
-                        ui.label(RichText::new(txt).color(t.text_secondary));
+                        ui.label(RichText::new("FPS").small().color(t.text_muted));
                     });
                 });
+                header.col(|ui| {
+                    ui.label(RichText::new("Server / Job ID").small().color(t.text_muted));
+                });
+                header.col(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        ui.label(RichText::new("Actions").small().color(t.text_muted));
+                    });
+                });
+            })
+            .body(|body| {
+                body.rows(row_height, filtered.len(), |mut row| {
+                    let srv = filtered[row.index()];
 
-                row.col(|ui| {
-                    if let Some(ac) = &srv.access_code {
-                        let srv_title = srv
-                            .name
-                            .as_deref()
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or("Private Server");
-                        let sub_text = if !srv.id.is_empty() {
-                            srv.id.clone()
-                        } else {
-                            format!("VIP · {ac}")
-                        };
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 34.0),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(srv_title).strong());
-                                    if let Some(owner) = &srv.owner {
-                                        ui.label(
-                                            RichText::new(format!("by {owner}"))
-                                                .small()
-                                                .color(t.text_secondary),
-                                        );
-                                    }
-                                    if !srv.friends.is_empty() {
-                                        let shown: Vec<&str> =
-                                            srv.friends.iter().take(2).map(|s| s.as_str()).collect();
-                                        let extra = srv.friends.len().saturating_sub(2);
-                                        let badge = if extra > 0 {
-                                            format!("{} +{extra}", shown.join(", "))
-                                        } else {
-                                            shown.join(", ")
-                                        };
-                                        status_pill(
-                                            ui,
-                                            &badge,
-                                            t.accent,
-                                            t.accent.gamma_multiply(0.14),
-                                        )
-                                        .on_hover_text(srv.friends.join(", "));
-                                    }
-                                });
-                                ui.label(
-                                    RichText::new(sub_text)
-                                        .monospace()
-                                        .small()
-                                        .color(t.text_muted),
-                                );
-                            },
-                        );
-                    } else if srv.friends.is_empty() {
-                        ui.label(RichText::new(&srv.id).monospace().small());
-                    } else {
-                        let shown: Vec<&str> = srv.friends.iter().take(3).map(|s| s.as_str()).collect();
-                        let extra = srv.friends.len().saturating_sub(3);
-                        let badge = if extra > 0 {
-                            format!("Friends: {} +{extra}", shown.join(", "))
-                        } else {
-                            format!("Friends: {}", shown.join(", "))
-                        };
-                        let full_friends = srv.friends.join(", ");
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(ui.available_width(), 34.0),
-                            Layout::top_down(Align::LEFT),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
+                    row.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            if srv.max_players == 0 && srv.playing == 0 && !srv.friends.is_empty() {
                                 status_pill(
                                     ui,
-                                    &badge,
+                                    "In Game",
                                     t.accent,
                                     t.accent.gamma_multiply(0.14),
-                                )
-                                .on_hover_text(full_friends);
-                                ui.label(
-                                    RichText::new(&srv.id)
-                                        .monospace()
-                                        .small()
-                                        .color(t.text_muted),
                                 );
-                            },
-                        );
-                    }
-                });
+                            } else {
+                                let color = if srv.max_players > 0 && srv.playing >= srv.max_players {
+                                    t.danger
+                                } else if srv.max_players > 0 && srv.playing * 10 >= srv.max_players * 8
+                                {
+                                    t.warning
+                                } else {
+                                    t.success
+                                };
+                                status_pill(
+                                    ui,
+                                    &format!("{} / {}", srv.playing, srv.max_players),
+                                    color,
+                                    color.gamma_multiply(0.14),
+                                );
+                            }
+                        });
+                    });
 
-                row.col(|ui| {
-                    let can_target = place_id > 0 && (!srv.id.is_empty() || srv.access_code.is_some());
-                    let copy_value = match &srv.access_code {
-                        Some(ac) if place_id > 0 => {
-                            format!("https://www.roblox.com/games/{place_id}?accessCode={ac}")
-                        }
-                        Some(ac) => ac.clone(),
-                        None => srv.id.clone(),
-                    };
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if primary_button(ui, t, "Join", can_target).clicked() {
-                            action = GamesUiAction::JoinServer {
-                                place_id,
-                                job_id: srv.id.clone(),
-                                access_code: srv.access_code.clone(),
+                    row.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            let txt = srv
+                                .ping
+                                .map(|p| format!("{p} ms"))
+                                .unwrap_or_else(|| "—".to_string());
+                            ui.label(RichText::new(txt).color(t.text_secondary));
+                        });
+                    });
+
+                    row.col(|ui| {
+                        ui.centered_and_justified(|ui| {
+                            let txt = srv
+                                .fps
+                                .map(|f| format!("{f:.1}"))
+                                .unwrap_or_else(|| "—".to_string());
+                            ui.label(RichText::new(txt).color(t.text_secondary));
+                        });
+                    });
+
+                    row.col(|ui| {
+                        if let Some(ac) = &srv.access_code {
+                            let srv_title = srv
+                                .name
+                                .as_deref()
+                                .filter(|n| !n.is_empty())
+                                .unwrap_or("Private Server");
+                            let sub_text = if !srv.id.is_empty() {
+                                srv.id.clone()
+                            } else {
+                                format!("VIP · {ac}")
                             };
-                        }
-                        if secondary_button(ui, t, "Use", can_target).clicked() {
-                            action = GamesUiAction::UseServer {
-                                place_id,
-                                job_id: srv.id.clone(),
-                                access_code: srv.access_code.clone(),
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 34.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(srv_title).strong());
+                                        if let Some(owner) = &srv.owner {
+                                            ui.label(
+                                                RichText::new(format!("by {owner}"))
+                                                    .small()
+                                                    .color(t.text_secondary),
+                                            );
+                                        }
+                                        if !srv.friends.is_empty() {
+                                            let shown: Vec<&str> =
+                                                srv.friends.iter().take(2).map(|s| s.as_str()).collect();
+                                            let extra = srv.friends.len().saturating_sub(2);
+                                            let badge = if extra > 0 {
+                                                format!("{} +{extra}", shown.join(", "))
+                                            } else {
+                                                shown.join(", ")
+                                            };
+                                            status_pill(
+                                                ui,
+                                                &badge,
+                                                t.accent,
+                                                t.accent.gamma_multiply(0.14),
+                                            )
+                                            .on_hover_text(srv.friends.join(", "));
+                                        }
+                                    });
+                                    ui.label(
+                                        RichText::new(sub_text)
+                                            .monospace()
+                                            .small()
+                                            .color(t.text_muted),
+                                    );
+                                },
+                            );
+                        } else if srv.friends.is_empty() {
+                            ui.label(RichText::new(&srv.id).monospace().small());
+                        } else {
+                            let shown: Vec<&str> = srv.friends.iter().take(3).map(|s| s.as_str()).collect();
+                            let extra = srv.friends.len().saturating_sub(3);
+                            let badge = if extra > 0 {
+                                format!("Friends: {} +{extra}", shown.join(", "))
+                            } else {
+                                format!("Friends: {}", shown.join(", "))
                             };
+                            let full_friends = srv.friends.join(", ");
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(ui.available_width(), 34.0),
+                                Layout::top_down(Align::LEFT),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 1.0;
+                                    status_pill(
+                                        ui,
+                                        &badge,
+                                        t.accent,
+                                        t.accent.gamma_multiply(0.14),
+                                    )
+                                    .on_hover_text(full_friends);
+                                    ui.label(
+                                        RichText::new(&srv.id)
+                                            .monospace()
+                                            .small()
+                                            .color(t.text_muted),
+                                    );
+                                },
+                            );
                         }
-                        if secondary_button(ui, t, "Copy", !copy_value.is_empty()).clicked() {
-                            action = GamesUiAction::CopyJobId(copy_value);
-                        }
+                    });
+
+                    row.col(|ui| {
+                        let can_target = place_id > 0 && (!srv.id.is_empty() || srv.access_code.is_some());
+                        let copy_value = match &srv.access_code {
+                            Some(ac) if place_id > 0 => {
+                                format!("https://www.roblox.com/games/{place_id}?accessCode={ac}")
+                            }
+                            Some(ac) => ac.clone(),
+                            None => srv.id.clone(),
+                        };
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.add_space(12.0);
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            if tinted_accent_button(ui, t, "Join", can_target && !launch_busy)
+                                .clicked()
+                            {
+                                action = GamesUiAction::JoinServer {
+                                    place_id,
+                                    job_id: srv.id.clone(),
+                                    access_code: srv.access_code.clone(),
+                                };
+                            }
+                            if ghost_button(ui, t, "Use", can_target).clicked() {
+                                action = GamesUiAction::UseServer {
+                                    place_id,
+                                    job_id: srv.id.clone(),
+                                    access_code: srv.access_code.clone(),
+                                };
+                            }
+                            if ghost_button(ui, t, "Copy", !copy_value.is_empty()).clicked() {
+                                action = GamesUiAction::CopyJobId(copy_value);
+                            }
+                        });
                     });
                 });
             });
-        });
+    });
 
     action
 }
@@ -944,6 +963,7 @@ fn render_game_row(
     game: &GameInfo,
     is_pinned: bool,
     show_unpin_only: bool,
+    launch_busy: bool,
     textures: &HashMap<String, egui::TextureHandle>,
     request_image: &mut dyn FnMut(&str),
 ) -> Option<GamesUiAction> {
@@ -952,7 +972,7 @@ fn render_game_row(
     Frame::new()
         .fill(t.card)
         .stroke(Stroke::new(1.0_f32, t.border))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -967,21 +987,23 @@ fn render_game_row(
                     draw_game_placeholder(ui, t);
                 }
 
-                ui.add_space(4.0);
+                ui.add_space(6.0);
                 ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(RichText::new(&game.name).strong());
                     let mut sub = format!("Place {}", game.place_id);
                     if !game.creator.is_empty() {
                         sub.push_str(&format!("  ·  {}", game.creator));
                     }
                     if let Some(playing) = game.playing {
-                        sub.push_str(&format!("  ·  {playing} active"));
+                        sub.push_str(&format!("  ·  {} active", format_count(playing)));
                     }
                     ui.label(RichText::new(sub).small().color(t.text_secondary));
                 });
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if primary_button(ui, t, "Launch", true).clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if tinted_accent_button(ui, t, "Launch", !launch_busy).clicked() {
                         result = Some(GamesUiAction::LaunchPlaceNow(game.place_id));
                     }
                     if secondary_button(ui, t, "Use ID", true).clicked() {
@@ -991,12 +1013,12 @@ fn render_game_row(
                         result = Some(GamesUiAction::BrowseServers(game.place_id));
                     }
                     let pin_label = if is_pinned { "Unpin" } else { "Pin" };
-                    if secondary_button(ui, t, pin_label, true).clicked() {
+                    if ghost_button(ui, t, pin_label, true).clicked() {
                         result = Some(GamesUiAction::TogglePin(game.clone()));
                     }
                     if !show_unpin_only
                         && game.last_played_at.is_some()
-                        && secondary_button(ui, t, "×", true).clicked()
+                        && ghost_button(ui, t, "×", true).clicked()
                     {
                         result = Some(GamesUiAction::RemoveRecent(game.place_id));
                     }

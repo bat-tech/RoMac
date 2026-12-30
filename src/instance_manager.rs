@@ -16,6 +16,45 @@ const VERSION_MARKER_FILE: &str = ".ram_source_version";
 #[cfg(target_os = "macos")]
 const ACCOUNT_ID_MARKER_FILE: &str = ".ram_account_id";
 
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct CloneSidecarMeta {
+    account_id: String,
+    source_version: String,
+    preserve_signature: bool,
+}
+
+#[cfg(target_os = "macos")]
+fn clone_meta_path(bundle_path: &Path) -> Option<PathBuf> {
+    let parent = bundle_path.parent()?;
+    let name = bundle_path.file_name()?.to_str()?;
+    Some(parent.join(format!(".{name}.romac.json")))
+}
+
+#[cfg(target_os = "macos")]
+fn read_clone_meta(bundle_path: &Path) -> Option<CloneSidecarMeta> {
+    let path = clone_meta_path(bundle_path)?;
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn write_clone_meta(bundle_path: &Path, meta: &CloneSidecarMeta) -> Result<()> {
+    let path = clone_meta_path(bundle_path)
+        .ok_or_else(|| anyhow!("Could not resolve sidecar metadata path"))?;
+    let json = serde_json::to_vec_pretty(meta)?;
+    fs::write(&path, json)
+        .with_context(|| format!("Failed to write clone metadata at {}", path.display()))?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn remove_clone_sidecar(bundle_path: &Path) {
+    if let Some(meta_path) = clone_meta_path(bundle_path) {
+        let _ = fs::remove_file(meta_path);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParsedInput {
     Ready(LaunchTarget),
@@ -57,16 +96,6 @@ fn sanitize_bundle_username(raw: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn sanitize_display_label(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_control())
-        .take(40)
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-#[cfg(target_os = "macos")]
 pub fn clone_path(instances_dir: &Path, account_id: &str, username: &str) -> PathBuf {
     let clean_user = sanitize_bundle_username(username);
     let safe_name = if !clean_user.is_empty() {
@@ -84,6 +113,12 @@ pub fn clone_path(instances_dir: &Path, account_id: &str, username: &str) -> Pat
 
 #[cfg(target_os = "macos")]
 pub fn bundle_account_id(bundle_path: &Path) -> Option<String> {
+    if let Some(meta) = read_clone_meta(bundle_path) {
+        let trimmed = meta.account_id.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
     let marker = bundle_path.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
     if let Ok(raw) = fs::read_to_string(&marker) {
         let trimmed = raw.trim();
@@ -443,77 +478,41 @@ pub fn read_bundle_version(app_path: &Path) -> Result<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn patch_clone_info_plist(
-    clone_app: &Path,
-    account_id: &str,
-    display_username: &str,
-) -> Result<()> {
-    let plist_path = clone_app.join("Contents").join("Info.plist");
-    let mut value = Value::from_file(&plist_path)
-        .with_context(|| format!("Failed to read clone Info.plist at {}", plist_path.display()))?;
-
-    let dict = value
-        .as_dictionary_mut()
-        .ok_or_else(|| anyhow!("Clone Info.plist root is not a dictionary"))?;
-
-    let sanitized = sanitize_id(account_id);
-    let clean_user = sanitize_display_label(display_username);
-    let bundle_id = format!("com.roblox.RobloxPlayer.ram.{sanitized}");
-    let app_label = if clean_user.is_empty() {
-        format!("Roblox ({sanitized})")
-    } else {
-        format!("Roblox ({clean_user})")
-    };
-
-    dict.insert("CFBundleIdentifier".into(), Value::String(bundle_id));
-    dict.insert("CFBundleName".into(), Value::String(app_label.clone()));
-    dict.insert("CFBundleDisplayName".into(), Value::String(app_label));
-    dict.insert(
-        "LSMultipleInstancesProhibited".into(),
-        Value::Boolean(false),
-    );
-
-    value
-        .to_file_xml(&plist_path)
-        .with_context(|| format!("Failed to write patched Info.plist to {}", plist_path.display()))?;
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
 fn clone_bundle_needs_rebuild(
     source_version: &str,
     dest_app: &Path,
-    expected_display_name: &str,
     expected_account_id: &str,
 ) -> bool {
     if !dest_app.exists() {
         return true;
     }
-    let marker_path = dest_app.join("Contents").join(VERSION_MARKER_FILE);
-    let Ok(marker) = fs::read_to_string(&marker_path) else {
-        return true;
-    };
-    if marker.trim() != source_version {
+
+    // Force one-time migration of legacy clones that wrote marker files inside Contents/
+    let contents_dir = dest_app.join("Contents");
+    if contents_dir.join(VERSION_MARKER_FILE).exists()
+        || contents_dir.join(ACCOUNT_ID_MARKER_FILE).exists()
+    {
         return true;
     }
 
-    let id_marker_path = dest_app.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
-    let Ok(id_marker) = fs::read_to_string(&id_marker_path) else {
+    let Some(meta) = read_clone_meta(dest_app) else {
         return true;
     };
-    if id_marker.trim() != expected_account_id {
+    if !meta.preserve_signature
+        || meta.source_version.trim() != source_version
+        || meta.account_id.trim() != expected_account_id
+    {
         return true;
     }
 
-    let plist_path = dest_app.join("Contents").join("Info.plist");
+    // Ensure Info.plist still carries Roblox's original bundle ID (signature intact)
+    let plist_path = contents_dir.join("Info.plist");
     let Ok(Value::Dictionary(dict)) = Value::from_file(&plist_path) else {
         return true;
     };
-    let current_name = dict
-        .get("CFBundleDisplayName")
+    dict.get("CFBundleIdentifier")
         .and_then(|v| v.as_string())
-        .unwrap_or("");
-    current_name != expected_display_name
+        != Some("com.roblox.RobloxPlayer")
 }
 
 #[cfg(target_os = "macos")]
@@ -547,21 +546,16 @@ pub fn ensure_account_bundle(
         if existing.account_id == sanitized_aid && existing.bundle_path != dest_app {
             let _ = kill_account_instance(instances_dir, account_id);
             let _ = fs::remove_dir_all(&existing.bundle_path);
+            remove_clone_sidecar(&existing.bundle_path);
         }
     }
 
-    let clean_user = sanitize_display_label(display_username);
-    let expected_label = if clean_user.is_empty() {
-        format!("Roblox ({sanitized_aid})")
-    } else {
-        format!("Roblox ({clean_user})")
-    };
-
-    if !clone_bundle_needs_rebuild(&source_version, &dest_app, &expected_label, &sanitized_aid) {
+    if !clone_bundle_needs_rebuild(&source_version, &dest_app, &sanitized_aid) {
         return Ok(dest_app);
     }
 
     if dest_app.exists() {
+        let _ = kill_account_instance(instances_dir, account_id);
         fs::remove_dir_all(&dest_app).with_context(|| {
             format!(
                 "Failed to remove outdated clone at {}",
@@ -569,8 +563,10 @@ pub fn ensure_account_bundle(
             )
         })?;
     }
+    remove_clone_sidecar(&dest_app);
 
-    // Use APFS copy-on-write (-c) for near-zero disk usage; fall back to standard cp -R if unsupported.
+    // Use APFS copy-on-write (-c) for near-zero disk usage and preserve Roblox's genuine
+    // Apple Developer ID signature completely (no Info.plist edits, no ad-hoc re-signing).
     let cow_status = Command::new("/bin/cp")
         .arg("-c")
         .arg("-R")
@@ -598,31 +594,14 @@ pub fn ensure_account_bundle(
         bail!("Failed to copy Roblox.app to {}", dest_app.display());
     }
 
-    patch_clone_info_plist(&dest_app, account_id, display_username)?;
-
-    let xattr_status = Command::new("/usr/bin/xattr")
-        .arg("-cr")
-        .arg(&dest_app)
-        .status()
-        .context("Failed to execute /usr/bin/xattr -cr")?;
-    if !xattr_status.success() {
-        tracing::warn!("xattr -cr returned non-zero status on {}", dest_app.display());
-    }
-
-    let codesign_out = Command::new("/usr/bin/codesign")
-        .args(["--force", "--deep", "--sign", "-"])
-        .arg(&dest_app)
-        .output()
-        .context("Failed to execute /usr/bin/codesign")?;
-    if !codesign_out.status.success() {
-        let stderr = String::from_utf8_lossy(&codesign_out.stderr);
-        bail!("Ad-hoc codesign failed on cloned Roblox.app: {stderr}");
-    }
-
-    let marker_path = dest_app.join("Contents").join(VERSION_MARKER_FILE);
-    fs::write(&marker_path, source_version.as_bytes())?;
-    let id_marker_path = dest_app.join("Contents").join(ACCOUNT_ID_MARKER_FILE);
-    fs::write(&id_marker_path, sanitized_aid.as_bytes())?;
+    write_clone_meta(
+        &dest_app,
+        &CloneSidecarMeta {
+            account_id: sanitized_aid,
+            source_version,
+            preserve_signature: true,
+        },
+    )?;
 
     Ok(dest_app)
 }
@@ -742,21 +721,26 @@ pub fn launch_cloned_instance(clone_app: &Path, launch_url: &str) -> Result<()> 
         bail!("Refusing to launch invalid roblox-player URL");
     }
 
-    let out = Command::new("/usr/bin/open")
-        .arg("-n")
-        .arg("-a")
-        .arg(clone_app)
-        .arg(launch_url)
-        .output()
-        .context("Failed to invoke /usr/bin/open")?;
-
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        bail!(
-            "Failed to launch {} via open -n -a: {stderr}",
-            clone_app.display()
-        );
+    let player_bin = clone_app.join("Contents").join("MacOS").join("RobloxPlayer");
+    if !player_bin.is_file() {
+        bail!("RobloxPlayer executable not found at {}", player_bin.display());
     }
+
+    // Spawn the cloned RobloxPlayer binary directly with -protocolString instead of /usr/bin/open,
+    // which would otherwise route to /Applications/Roblox.app because the unmodified clone keeps
+    // Roblox's official CFBundleIdentifier (com.roblox.RobloxPlayer) for Developer ID Keychain trust.
+    let mut child = Command::new(&player_bin)
+        .arg("-protocolString")
+        .arg(launch_url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .with_context(|| format!("Failed to spawn {}", player_bin.display()))?;
+
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
     Ok(())
 }
 
@@ -809,13 +793,47 @@ pub fn scan_running_instances(instances_dir: &Path) -> HashMap<String, RunningIn
 
 #[cfg(target_os = "macos")]
 pub fn kill_account_instance(instances_dir: &Path, account_id: &str) -> Result<bool> {
-    let running = scan_running_instances(instances_dir);
+    let mut sys = System::new();
+    sys.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
+    );
+
     let sanitized = sanitize_id(account_id);
-    let Some(inst) = running.get(&sanitized).or_else(|| running.get(account_id)) else {
-        return Ok(false);
-    };
-    kill_pid_in_instances(inst.pid, instances_dir)?;
-    Ok(true)
+    let canonical_instances =
+        fs::canonicalize(instances_dir).unwrap_or_else(|_| instances_dir.to_path_buf());
+    let mut pids = Vec::new();
+
+    for (pid, process) in sys.processes() {
+        let Some(exe) = process.exe() else {
+            continue;
+        };
+        if !is_instance_executable(exe, instances_dir, &canonical_instances) {
+            continue;
+        }
+        for ancestor in exe.ancestors() {
+            if let Some(name) = ancestor.file_name().and_then(|n| n.to_str()) {
+                if name.ends_with(".app")
+                    && (name.starts_with("Roblox (") || name.starts_with("Roblox_"))
+                {
+                    if let Some(acct_id) = bundle_account_id(ancestor) {
+                        if acct_id == sanitized || acct_id == account_id {
+                            pids.push(pid.as_u32());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut killed = false;
+    for pid_num in pids {
+        kill_pid_in_instances(pid_num, instances_dir)?;
+        killed = true;
+    }
+    Ok(killed)
 }
 
 #[cfg(target_os = "macos")]
@@ -881,14 +899,18 @@ pub fn list_cloned_bundles(instances_dir: &Path) -> Vec<ClonedBundleInfo> {
         };
         if name.ends_with(".app") && (name.starts_with("Roblox (") || name.starts_with("Roblox_")) {
             if let Some(acct_id) = bundle_account_id(&path) {
-                let marker = fs::read_to_string(path.join("Contents").join(VERSION_MARKER_FILE))
-                    .ok()
-                    .map(|s| s.trim().to_string());
+                let source_version = read_clone_meta(&path)
+                    .map(|m| m.source_version)
+                    .or_else(|| {
+                        fs::read_to_string(path.join("Contents").join(VERSION_MARKER_FILE))
+                            .ok()
+                            .map(|s| s.trim().to_string())
+                    });
                 items.push(ClonedBundleInfo {
                     account_id: acct_id,
                     bundle_name: name.to_string(),
                     bundle_path: path,
-                    source_version: marker,
+                    source_version,
                 });
             }
         }
@@ -908,6 +930,7 @@ pub fn delete_clone(instances_dir: &Path, account_id: &str) -> Result<bool> {
                 fs::remove_dir_all(&bundle.bundle_path)?;
                 removed_any = true;
             }
+            remove_clone_sidecar(&bundle.bundle_path);
         }
     }
     Ok(removed_any)
@@ -926,6 +949,7 @@ pub fn prune_orphan_clones(instances_dir: &Path, valid_account_ids: &HashSet<Str
             if fs::remove_dir_all(&bundle.bundle_path).is_ok() {
                 removed += 1;
             }
+            remove_clone_sidecar(&bundle.bundle_path);
         }
     }
     removed
@@ -1375,51 +1399,70 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn patch_mock_bundle_info_plist_and_detect_stale_version() {
-        let tmp = std::env::temp_dir().join(format!("ram_mac_plist_test_{}", std::process::id()));
+    fn sidecar_meta_preserves_bundle_id_and_detects_legacy_or_stale_clones() {
+        let tmp = std::env::temp_dir().join(format!("ram_mac_sidecar_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
-        let contents_dir = tmp.join("Roblox (my_alt).app").join("Contents");
+        let clone_root = tmp.join("Roblox (my_alt).app");
+        let contents_dir = clone_root.join("Contents");
         fs::create_dir_all(&contents_dir).unwrap();
 
         let mut root = plist::Dictionary::new();
-        root.insert("CFBundleIdentifier".into(), Value::String("com.roblox.RobloxPlayer".into()));
+        root.insert(
+            "CFBundleIdentifier".into(),
+            Value::String("com.roblox.RobloxPlayer".into()),
+        );
         root.insert("CFBundleName".into(), Value::String("Roblox".into()));
-        root.insert("CFBundleVersion".into(), Value::String("7491426".into()));
-        root.insert("CFBundleShortVersionString".into(), Value::String("0.749.0".into()));
-        root.insert("LSMultipleInstancesProhibited".into(), Value::Boolean(true));
-        let url_types = Value::Array(vec![Value::Dictionary({
-            let mut d = plist::Dictionary::new();
-            d.insert("CFBundleURLName".into(), Value::String("Roblox Player URL".into()));
-            d
-        })]);
-        root.insert("CFBundleURLTypes".into(), url_types);
+        root.insert("CFBundleVersion".into(), Value::String("7511608".into()));
+        root.insert(
+            "CFBundleShortVersionString".into(),
+            Value::String("0.751.0".into()),
+        );
         Value::Dictionary(root)
             .to_file_xml(contents_dir.join("Info.plist"))
             .unwrap();
 
-        let clone_root = tmp.join("Roblox (my_alt).app");
-        patch_clone_info_plist(&clone_root, "123", "my_alt").unwrap();
+        // Missing sidecar -> rebuild
+        assert!(clone_bundle_needs_rebuild("7511608 (0.751.0)", &clone_root, "123"));
 
-        let patched = Value::from_file(contents_dir.join("Info.plist")).unwrap();
-        let dict = patched.as_dictionary().unwrap();
-        assert_eq!(
-            dict.get("CFBundleIdentifier").and_then(|v| v.as_string()),
-            Some("com.roblox.RobloxPlayer.ram.123")
-        );
-        assert_eq!(
-            dict.get("CFBundleDisplayName").and_then(|v| v.as_string()),
-            Some("Roblox (my_alt)")
-        );
-        assert_eq!(
-            dict.get("LSMultipleInstancesProhibited").and_then(|v| v.as_boolean()),
-            Some(false)
-        );
-        assert!(dict.get("CFBundleURLTypes").is_some());
+        // Valid sidecar + intact bundle ID -> no rebuild
+        write_clone_meta(
+            &clone_root,
+            &CloneSidecarMeta {
+                account_id: "123".into(),
+                source_version: "7511608 (0.751.0)".into(),
+                preserve_signature: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(bundle_account_id(&clone_root).as_deref(), Some("123"));
+        assert!(!clone_bundle_needs_rebuild("7511608 (0.751.0)", &clone_root, "123"));
 
-        fs::write(contents_dir.join(VERSION_MARKER_FILE), "7491426 (0.749.0)").unwrap();
+        // Stale version or mismatched account ID -> rebuild
+        assert!(clone_bundle_needs_rebuild("7520000 (0.752.0)", &clone_root, "123"));
+        assert!(clone_bundle_needs_rebuild("7511608 (0.751.0)", &clone_root, "999"));
+
+        // Legacy in-bundle marker forces migration rebuild
         fs::write(contents_dir.join(ACCOUNT_ID_MARKER_FILE), "123").unwrap();
-        assert!(!clone_bundle_needs_rebuild("7491426 (0.749.0)", &clone_root, "Roblox (my_alt)", "123"));
-        assert!(clone_bundle_needs_rebuild("7500000 (0.750.0)", &clone_root, "Roblox (my_alt)", "123"));
+        assert!(clone_bundle_needs_rebuild("7511608 (0.751.0)", &clone_root, "123"));
+        fs::remove_file(contents_dir.join(ACCOUNT_ID_MARKER_FILE)).unwrap();
+        assert!(!clone_bundle_needs_rebuild("7511608 (0.751.0)", &clone_root, "123"));
+
+        // Legacy patched CFBundleIdentifier forces migration rebuild
+        let mut patched = plist::Dictionary::new();
+        patched.insert(
+            "CFBundleIdentifier".into(),
+            Value::String("com.roblox.RobloxPlayer.ram.123".into()),
+        );
+        Value::Dictionary(patched)
+            .to_file_xml(contents_dir.join("Info.plist"))
+            .unwrap();
+        assert!(clone_bundle_needs_rebuild("7511608 (0.751.0)", &clone_root, "123"));
+
+        // Sidecar cleanup helper removes metadata file
+        let meta_path = clone_meta_path(&clone_root).unwrap();
+        assert!(meta_path.exists());
+        remove_clone_sidecar(&clone_root);
+        assert!(!meta_path.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

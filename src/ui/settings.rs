@@ -355,6 +355,7 @@ pub fn render_settings_tab(
                                 100.0,
                                 &mut dirty,
                             );
+                            ui.separator();
                             setting_drag_row(
                                 ui,
                                 "Presence poll interval (seconds)",
@@ -363,6 +364,7 @@ pub fn render_settings_tab(
                                 1.0,
                                 &mut dirty,
                             );
+                            ui.separator();
                             setting_drag_row(
                                 ui,
                                 "Auto-relaunch check interval (seconds)",
@@ -371,6 +373,7 @@ pub fn render_settings_tab(
                                 1.0,
                                 &mut dirty,
                             );
+                            ui.separator();
                             setting_drag_row(
                                 ui,
                                 "Launch grace period (seconds)",
@@ -379,6 +382,7 @@ pub fn render_settings_tab(
                                 1.0,
                                 &mut dirty,
                             );
+                            ui.separator();
                             setting_drag_row_u32(
                                 ui,
                                 "Disconnect strike threshold",
@@ -386,6 +390,7 @@ pub fn render_settings_tab(
                                 1..=10,
                                 &mut dirty,
                             );
+                            ui.separator();
                             setting_drag_row(
                                 ui,
                                 "Relaunch cooldown (seconds)",
@@ -394,6 +399,7 @@ pub fn render_settings_tab(
                                 1.0,
                                 &mut dirty,
                             );
+                            ui.separator();
                             setting_drag_row_i64(
                                 ui,
                                 "Cookie age warning (days)",
@@ -405,23 +411,7 @@ pub fn render_settings_tab(
 
                         ui.add_space(14.0);
 
-                        // 4. Appearance
-                        ui.label(
-                            RichText::new("Appearance")
-                                .small()
-                                .strong()
-                                .color(t.text_secondary),
-                        );
-                        ui.add_space(4.0);
-                        card_frame(t).show(ui, |ui| {
-                            if ui.checkbox(&mut config.dark_mode, "Use Dark Appearance").changed() {
-                                dirty = true;
-                            }
-                        });
-
-                        ui.add_space(14.0);
-
-                        // 5. Updates
+                        // 4. Updates
                         ui.label(
                             RichText::new("Updates")
                                 .small()

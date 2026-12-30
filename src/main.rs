@@ -33,10 +33,17 @@ fn main() -> Result<()> {
     #[cfg(feature = "demo-capture")]
     if let Some(pos) = args.iter().position(|a| a == "--capture-demo") {
         let tab_arg = args.get(pos + 1).map(|s| s.as_str()).unwrap_or("accounts");
-        let theme_arg = args.get(pos + 2).map(|s| s.as_str()).unwrap_or("dark");
         let out_arg = args
-            .get(pos + 3)
-            .map(std::path::PathBuf::from)
+            .get(pos + 2)
+            .map(|s| {
+                if s == "dark" || s == "light" {
+                    args.get(pos + 3)
+                        .map(std::path::PathBuf::from)
+                        .unwrap_or_else(|| std::path::PathBuf::from("assets/screenshots/demo.png"))
+                } else {
+                    std::path::PathBuf::from(s)
+                }
+            })
             .unwrap_or_else(|| std::path::PathBuf::from("assets/screenshots/demo.png"));
 
         let tab = match tab_arg {
@@ -44,10 +51,8 @@ fn main() -> Result<()> {
             "settings" => app_state::MainTab::Settings,
             _ => app_state::MainTab::Accounts,
         };
-        let dark_mode = theme_arg != "light";
         let cfg = ui::DemoCaptureConfig {
             tab,
-            dark_mode,
             output_path: out_arg,
         };
 

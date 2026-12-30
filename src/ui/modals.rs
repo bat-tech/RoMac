@@ -1,10 +1,123 @@
 use crate::ui::theme::{
-    centered_overlay_backdrop, danger_button, primary_button, secondary_button, status_pill,
-    ThemeColors,
+    centered_overlay_backdrop, danger_button, ghost_button, primary_button, secondary_button,
+    status_pill, styled_text_edit, ThemeColors,
 };
 use crate::updater::{ReleaseUpdateInfo, CURRENT_VERSION};
 use egui::{Align2, Context, CornerRadius, Frame, Margin, RichText, Stroke};
 use zeroize::Zeroize;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BulkLoginStatus {
+    Pending,
+    InProgress,
+    Done(String),
+    Skipped,
+    Failed(String),
+}
+
+pub struct BulkLoginEntry {
+    pub username: String,
+    pub password: String,
+    pub status: BulkLoginStatus,
+}
+
+impl Zeroize for BulkLoginEntry {
+    fn zeroize(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+pub struct BulkLoginModal {
+    pub open: bool,
+    pub raw_input: String,
+    pub group: String,
+    pub auto_fill: bool,
+    pub entries: Vec<BulkLoginEntry>,
+    pub current_idx: Option<usize>,
+    pub paused: bool,
+    pub skip_requested: bool,
+    pub stop_requested: bool,
+}
+
+impl Default for BulkLoginModal {
+    fn default() -> Self {
+        Self {
+            open: false,
+            raw_input: String::new(),
+            group: "Default".to_string(),
+            auto_fill: true,
+            entries: Vec::new(),
+            current_idx: None,
+            paused: false,
+            skip_requested: false,
+            stop_requested: false,
+        }
+    }
+}
+
+impl BulkLoginModal {
+    pub fn clear_and_zeroize(&mut self) {
+        self.raw_input.zeroize();
+        for entry in &mut self.entries {
+            entry.zeroize();
+        }
+        self.entries.clear();
+        self.current_idx = None;
+        self.paused = false;
+        self.skip_requested = false;
+        self.stop_requested = false;
+    }
+
+    pub fn is_queue_active(&self) -> bool {
+        !self.entries.is_empty()
+    }
+
+    pub fn next_pending_index(&self, after: usize) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .skip(after)
+            .find(|(_, e)| matches!(e.status, BulkLoginStatus::Pending))
+            .map(|(i, _)| i)
+    }
+
+    pub fn completed_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| !matches!(e.status, BulkLoginStatus::Pending | BulkLoginStatus::InProgress))
+            .count()
+    }
+
+    pub fn success_count(&self) -> usize {
+        self.entries
+            .iter()
+            .filter(|e| matches!(e.status, BulkLoginStatus::Done(_)))
+            .count()
+    }
+}
+
+pub fn parse_bulk_login_lines(raw: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((user_raw, pass_raw)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let username = user_raw.trim().to_string();
+        let password = pass_raw
+            .chars()
+            .filter(|c| *c != '\r' && *c != '\n')
+            .collect::<String>();
+        if username.is_empty() || password.is_empty() {
+            continue;
+        }
+        out.push((username, password));
+    }
+    out
+}
 
 #[derive(Default)]
 pub struct ImportCookieModal {
@@ -61,6 +174,11 @@ pub enum ModalAction {
     EnablePasswordMode(String),
     OpenUpdateDownload(String),
     SkipUpdateVersion(String),
+    StartBulkLoginQueue,
+    BulkLoginLaunchCurrent,
+    BulkLoginSkipCurrent,
+    BulkLoginStopQueue,
+    CopyToClipboard(String),
 }
 
 fn modal_frame(t: &ThemeColors) -> Frame {
@@ -75,6 +193,7 @@ pub fn render_modals(
     ctx: &Context,
     t: &ThemeColors,
     import_modal: &mut ImportCookieModal,
+    bulk_login_modal: &mut BulkLoginModal,
     edit_modal: &mut Option<EditAccountModal>,
     delete_modal: &mut Option<ConfirmDeleteModal>,
     password_modal: &mut PasswordSetupModal,
@@ -83,12 +202,333 @@ pub fn render_modals(
     let mut action = ModalAction::None;
 
     let any_open = import_modal.open
+        || bulk_login_modal.open
         || edit_modal.is_some()
         || delete_modal.is_some()
         || password_modal.open
         || update_modal.is_some();
     if any_open {
         centered_overlay_backdrop(ctx);
+    }
+
+    if bulk_login_modal.open {
+        let mut keep_open = true;
+        let mut close_now = false;
+        let is_queue = bulk_login_modal.is_queue_active();
+        let title = if is_queue {
+            "Bulk Login Queue"
+        } else {
+            "Bulk Login"
+        };
+        egui::Window::new(title)
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .fixed_size(egui::vec2(500.0, 0.0))
+            .frame(modal_frame(t))
+            .show(ctx, |ui| {
+                if !is_queue {
+                    ui.label(
+                        RichText::new(
+                            "Paste one account per line as username:password. Passwords stay in memory only and are wiped when the queue finishes or closes.",
+                        )
+                        .small()
+                        .color(t.text_secondary),
+                    );
+                    ui.add_space(10.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label("Group");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(styled_text_edit(
+                                &mut bulk_login_modal.group,
+                                220.0,
+                                "Default",
+                            ));
+                        });
+                    });
+
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::TextEdit::multiline(&mut bulk_login_modal.raw_input)
+                            .desired_rows(7)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("AltAccount01:MyPassword1\nAltAccount02:MyPassword2"),
+                    );
+
+                    let parsed_count = parse_bulk_login_lines(&bulk_login_modal.raw_input).len();
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut bulk_login_modal.auto_fill,
+                            "Auto-fill username & password in login window",
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let label_color = if parsed_count > 0 {
+                                t.success
+                            } else {
+                                t.text_muted
+                            };
+                            ui.label(
+                                RichText::new(format!("{parsed_count} account(s) ready"))
+                                    .small()
+                                    .color(label_color),
+                            );
+                        });
+                    });
+
+                    ui.add_space(12.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let start_label = if parsed_count > 0 {
+                            format!("Start Queue ({parsed_count})")
+                        } else {
+                            "Start Queue".to_string()
+                        };
+                        if primary_button(ui, t, &start_label, parsed_count > 0).clicked() {
+                            action = ModalAction::StartBulkLoginQueue;
+                        }
+                        if secondary_button(ui, t, "Cancel", true).clicked() {
+                            close_now = true;
+                        }
+                    });
+                } else {
+                    let total = bulk_login_modal.entries.len();
+                    let completed = bulk_login_modal.completed_count();
+                    let succeeded = bulk_login_modal.success_count();
+                    let progress = if total > 0 {
+                        completed as f32 / total as f32
+                    } else {
+                        1.0
+                    };
+                    let finished = bulk_login_modal.current_idx.is_none();
+
+                    ui.horizontal(|ui| {
+                        let headline = if finished {
+                            format!("Finished — {succeeded}/{total} logged in")
+                        } else if bulk_login_modal.paused {
+                            format!("Paused — {completed}/{total} processed")
+                        } else {
+                            let pos = bulk_login_modal.current_idx.unwrap_or(0) + 1;
+                            format!("Account {pos} of {total}")
+                        };
+                        ui.label(RichText::new(headline).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            status_pill(
+                                ui,
+                                &format!("{succeeded} added"),
+                                if succeeded > 0 {
+                                    t.success
+                                } else {
+                                    t.text_muted
+                                },
+                                if succeeded > 0 {
+                                    t.success.gamma_multiply(0.14)
+                                } else {
+                                    t.stripe
+                                },
+                            );
+                        });
+                    });
+                    ui.add_space(6.0);
+                    ui.add(egui::ProgressBar::new(progress).show_percentage());
+
+                    if let Some(cur_idx) = bulk_login_modal.current_idx {
+                        if let Some(cur) = bulk_login_modal.entries.get(cur_idx) {
+                            ui.add_space(10.0);
+                            Frame::new()
+                                .fill(t.input)
+                                .stroke(Stroke::new(1.0_f32, t.border_control))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::same(12))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(&cur.username).strong());
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                match &cur.status {
+                                                    BulkLoginStatus::InProgress => {
+                                                        status_pill(
+                                                            ui,
+                                                            "Waiting for login",
+                                                            t.accent,
+                                                            t.accent.gamma_multiply(0.14),
+                                                        );
+                                                    }
+                                                    BulkLoginStatus::Failed(_) => {
+                                                        status_pill(
+                                                            ui,
+                                                            "Failed",
+                                                            t.danger,
+                                                            t.danger.gamma_multiply(0.14),
+                                                        );
+                                                    }
+                                                    _ => {
+                                                        status_pill(
+                                                            ui,
+                                                            "Paused",
+                                                            t.warning,
+                                                            t.warning.gamma_multiply(0.14),
+                                                        );
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                    if let BulkLoginStatus::Failed(err) = &cur.status {
+                                        ui.add_space(4.0);
+                                        ui.label(RichText::new(err).small().color(t.danger));
+                                    }
+                                    ui.add_space(8.0);
+                                    ui.horizontal(|ui| {
+                                        if secondary_button(ui, t, "Copy Username", true).clicked() {
+                                            action = ModalAction::CopyToClipboard(
+                                                cur.username.clone(),
+                                            );
+                                        }
+                                        if secondary_button(ui, t, "Copy Password", true).clicked() {
+                                            action = ModalAction::CopyToClipboard(
+                                                cur.password.clone(),
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ghost_button(ui, t, "Skip", true).clicked() {
+                                                    action = ModalAction::BulkLoginSkipCurrent;
+                                                }
+                                                if bulk_login_modal.paused {
+                                                    let retry_label = if matches!(
+                                                        cur.status,
+                                                        BulkLoginStatus::Failed(_)
+                                                    ) {
+                                                        "Retry"
+                                                    } else {
+                                                        "Resume"
+                                                    };
+                                                    if primary_button(ui, t, retry_label, true)
+                                                        .clicked()
+                                                    {
+                                                        action =
+                                                            ModalAction::BulkLoginLaunchCurrent;
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                        }
+                    }
+
+                    ui.add_space(10.0);
+                    Frame::new()
+                        .fill(t.input)
+                        .stroke(Stroke::new(1.0_f32, t.border))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 6))
+                        .show(ui, |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(180.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    for (idx, entry) in
+                                        bulk_login_modal.entries.iter().enumerate()
+                                    {
+                                        ui.horizontal(|ui| {
+                                            let is_cur =
+                                                bulk_login_modal.current_idx == Some(idx);
+                                            let name_text = RichText::new(&entry.username).color(
+                                                if is_cur {
+                                                    t.text_primary
+                                                } else {
+                                                    t.text_secondary
+                                                },
+                                            );
+                                            ui.label(if is_cur {
+                                                name_text.strong()
+                                            } else {
+                                                name_text
+                                            });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| match &entry.status {
+                                                    BulkLoginStatus::Pending => {
+                                                        ui.label(
+                                                            RichText::new("Pending")
+                                                                .small()
+                                                                .color(t.text_muted),
+                                                        );
+                                                    }
+                                                    BulkLoginStatus::InProgress => {
+                                                        ui.label(
+                                                            RichText::new("In Progress")
+                                                                .small()
+                                                                .color(t.accent),
+                                                        );
+                                                    }
+                                                    BulkLoginStatus::Done(actual) => {
+                                                        ui.label(
+                                                            RichText::new(format!("Done ({actual})"))
+                                                                .small()
+                                                                .color(t.success),
+                                                        );
+                                                    }
+                                                    BulkLoginStatus::Skipped => {
+                                                        ui.label(
+                                                            RichText::new("Skipped")
+                                                                .small()
+                                                                .color(t.warning),
+                                                        );
+                                                    }
+                                                    BulkLoginStatus::Failed(_) => {
+                                                        ui.label(
+                                                            RichText::new("Failed")
+                                                                .small()
+                                                                .color(t.danger),
+                                                        );
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                        });
+
+                    ui.add_space(12.0);
+                    ui.horizontal(|ui| {
+                        if finished {
+                            if secondary_button(ui, t, "Start New Batch", true).clicked() {
+                                bulk_login_modal.clear_and_zeroize();
+                            }
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if primary_button(ui, t, "Done", true).clicked() {
+                                        close_now = true;
+                                    }
+                                },
+                            );
+                        } else {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if danger_button(ui, t, "Stop Queue", true).clicked() {
+                                        action = ModalAction::BulkLoginStopQueue;
+                                    }
+                                },
+                            );
+                        }
+                    });
+                }
+            });
+        if !keep_open || close_now {
+            if is_queue && bulk_login_modal.current_idx.is_some() && !bulk_login_modal.paused {
+                action = ModalAction::BulkLoginStopQueue;
+            }
+            bulk_login_modal.clear_and_zeroize();
+            bulk_login_modal.open = false;
+        }
     }
 
     if import_modal.open {
@@ -114,11 +554,7 @@ pub fn render_modals(
                 ui.horizontal(|ui| {
                     ui.label("Group");
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(
-                            egui::TextEdit::singleline(&mut import_modal.group)
-                                .desired_width(220.0)
-                                .hint_text("Default"),
-                        );
+                        ui.add(styled_text_edit(&mut import_modal.group, 220.0, "Default"));
                     });
                 });
 
@@ -184,19 +620,11 @@ pub fn render_modals(
                     .spacing([12.0, 10.0])
                     .show(ui, |ui| {
                         ui.label("Alias");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut edit.alias)
-                                .desired_width(260.0)
-                                .hint_text("Optional nickname"),
-                        );
+                        ui.add(styled_text_edit(&mut edit.alias, 260.0, "Optional nickname"));
                         ui.end_row();
 
                         ui.label("Group");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut edit.group)
-                                .desired_width(260.0)
-                                .hint_text("Default"),
-                        );
+                        ui.add(styled_text_edit(&mut edit.group, 260.0, "Default"));
                         ui.end_row();
 
                         ui.label("Notes");
@@ -209,10 +637,12 @@ pub fn render_modals(
 
                         ui.label("Replace Cookie");
                         ui.add(
-                            egui::TextEdit::singleline(&mut edit.replacement_cookie)
-                                .password(true)
-                                .desired_width(260.0)
-                                .hint_text("Leave blank to keep current"),
+                            styled_text_edit(
+                                &mut edit.replacement_cookie,
+                                260.0,
+                                "Leave blank to keep current",
+                            )
+                            .password(true),
                         );
                         ui.end_row();
                     });
@@ -324,16 +754,22 @@ pub fn render_modals(
 
                 ui.label("New Master Password (min 8 chars)");
                 ui.add(
-                    egui::TextEdit::singleline(&mut password_modal.password)
-                        .password(true)
-                        .desired_width(f32::INFINITY),
+                    styled_text_edit(
+                        &mut password_modal.password,
+                        f32::INFINITY,
+                        "Enter master password",
+                    )
+                    .password(true),
                 );
                 ui.add_space(6.0);
                 ui.label("Confirm Password");
                 ui.add(
-                    egui::TextEdit::singleline(&mut password_modal.confirm_password)
-                        .password(true)
-                        .desired_width(f32::INFINITY),
+                    styled_text_edit(
+                        &mut password_modal.confirm_password,
+                        f32::INFINITY,
+                        "Re-enter master password",
+                    )
+                    .password(true),
                 );
 
                 if let Some(err) = &password_modal.error {
@@ -446,4 +882,22 @@ pub fn render_modals(
     }
 
     action
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_bulk_login_lines_handles_comments_blanks_and_colons_in_password() {
+        let input = "\n# shared alts\nAltUser01:SimplePass\n  AltUser02 : Pass:With:Colons!  \nNoColonLine\n:MissingUser\nMissingPass:\n# trailing comment\n";
+        let parsed = parse_bulk_login_lines(input);
+        assert_eq!(
+            parsed,
+            vec![
+                ("AltUser01".to_string(), "SimplePass".to_string()),
+                ("AltUser02".to_string(), " Pass:With:Colons!".to_string()),
+            ]
+        );
+    }
 }

@@ -41,6 +41,7 @@ pub fn render_launch_bar(
     state: &mut LaunchBarState,
     accounts: &[Account],
     selected_count: usize,
+    launch_busy: bool,
     status_text: &str,
     last_toast: Option<&ToastMessage>,
 ) -> LaunchBarAction {
@@ -87,21 +88,31 @@ pub fn render_launch_bar(
 
                 match state.mode {
                     LaunchBarMode::PlaceOrLink => {
-                        let (btn_label, hover_tip, click_action) = if selected_count == 0 {
+                        let (btn_label, enabled, hover_tip, click_action) = if launch_busy {
+                            (
+                                "Launching...".to_string(),
+                                false,
+                                "Waiting for the current launch batch to finish",
+                                LaunchBarAction::None,
+                            )
+                        } else if selected_count == 0 {
                             (
                                 "Open Roblox".to_string(),
+                                true,
                                 "No accounts selected — opens the standard Roblox app",
                                 LaunchBarAction::OpenBaseRoblox,
                             )
                         } else if state.place_input.trim().is_empty() {
                             (
                                 format!("Open App ({selected_count})"),
+                                true,
                                 "No Place ID entered — opens the Roblox app for selected account(s)",
                                 LaunchBarAction::LaunchPlaceOrLink,
                             )
                         } else {
                             (
                                 format!("Launch Selected ({selected_count})"),
+                                true,
                                 "Launch selected account(s) into the specified place or link",
                                 LaunchBarAction::LaunchPlaceOrLink,
                             )
@@ -136,7 +147,7 @@ pub fn render_launch_bar(
                         }
 
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if primary_button(ui, t, &btn_label, true)
+                            if primary_button(ui, t, &btn_label, enabled)
                                 .on_hover_text(hover_tip)
                                 .clicked()
                             {
@@ -145,7 +156,14 @@ pub fn render_launch_bar(
                         });
                     }
                     LaunchBarMode::FollowUser => {
-                        let (btn_label, enabled, hover_tip, click_action) = if selected_count == 0 {
+                        let (btn_label, enabled, hover_tip, click_action) = if launch_busy {
+                            (
+                                "Launching...".to_string(),
+                                false,
+                                "Waiting for the current launch batch to finish",
+                                LaunchBarAction::None,
+                            )
+                        } else if selected_count == 0 {
                             (
                                 "Open Roblox".to_string(),
                                 true,
@@ -211,30 +229,46 @@ pub fn render_launch_bar(
         ui.add_space(4.0);
 
         // Row 2: Subtle status & toast footer strip
-        ui.horizontal(|ui| {
-            if let Some((pid, name)) = &state.resolved_place_label {
-                ui.label(
-                    RichText::new(format!("{name} ({pid})"))
-                        .small()
-                        .color(t.accent),
-                );
-                ui.label(RichText::new("·").small().color(t.text_muted));
-            }
-
-            ui.label(RichText::new(status_text).small().color(t.text_muted));
-
-            if let Some(toast) = last_toast {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let color = match toast.level {
-                        ToastLevel::Info => t.text_secondary,
-                        ToastLevel::Success => t.success,
-                        ToastLevel::Error => t.danger,
-                    };
-                    ui.label(RichText::new(&toast.text).small().color(color));
-                });
-            }
-        });
+        render_footer_status_bar(
+            ui,
+            t,
+            state.resolved_place_label.as_ref(),
+            status_text,
+            last_toast,
+        );
     });
 
     action
+}
+
+pub fn render_footer_status_bar(
+    ui: &mut Ui,
+    t: &ThemeColors,
+    resolved_place_label: Option<&(u64, String)>,
+    status_text: &str,
+    last_toast: Option<&ToastMessage>,
+) {
+    ui.horizontal(|ui| {
+        if let Some((pid, name)) = resolved_place_label {
+            ui.label(
+                RichText::new(format!("{name} ({pid})"))
+                    .small()
+                    .color(t.accent),
+            );
+            ui.label(RichText::new("·").small().color(t.text_muted));
+        }
+
+        ui.label(RichText::new(status_text).small().color(t.text_muted));
+
+        if let Some(toast) = last_toast {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let color = match toast.level {
+                    ToastLevel::Info => t.text_secondary,
+                    ToastLevel::Success => t.success,
+                    ToastLevel::Error => t.danger,
+                };
+                ui.label(RichText::new(&toast.text).small().color(color));
+            });
+        }
+    });
 }

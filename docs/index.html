@@ -430,12 +430,11 @@
 
     <section class="showcase" aria-label="App screenshots">
       <div class="tab-bar" role="tablist">
-        <button class="tab-btn active" data-src="assets/screenshots/accounts-dark.png" data-alt="RoMac Accounts Dashboard in Dark Mode">Accounts (Dark)</button>
+        <button class="tab-btn active" data-src="assets/screenshots/accounts-dark.png" data-alt="RoMac Accounts Dashboard">Accounts</button>
         <button class="tab-btn" data-src="assets/screenshots/games-dark.png" data-alt="RoMac Game Browser">Games</button>
         <button class="tab-btn" data-src="assets/screenshots/settings-dark.png" data-alt="RoMac Settings and APFS Clones">Settings</button>
-        <button class="tab-btn" data-src="assets/screenshots/accounts-light.png" data-alt="RoMac Accounts Dashboard in Light Mode">Light Mode</button>
       </div>
-      <img id="preview-img" class="shot-img" src="assets/screenshots/accounts-dark.png" alt="RoMac Accounts Dashboard in Dark Mode">
+      <img id="preview-img" class="shot-img" src="assets/screenshots/accounts-dark.png" alt="RoMac Accounts Dashboard">
     </section>
 
     <section id="features">
@@ -443,15 +442,15 @@
       <div class="grid">
         <article class="card">
           <h3>Username-Named APFS Clones</h3>
-          <p>Clones <code>Roblox.app</code> using APFS copy-on-write into <code>Roblox (&lt;username&gt;).app</code> with isolated bundle IDs and near-zero extra disk usage.</p>
+          <p>Clones <code>Roblox.app</code> using APFS copy-on-write into <code>Roblox (&lt;username&gt;).app</code> and preserves Roblox's Developer ID signature with zero Keychain prompts.</p>
         </article>
         <article class="card">
           <h3>Encrypted Local Vault</h3>
           <p>Your <code>.ROBLOSECURITY</code> cookies stay encrypted locally with AES-256-GCM + AAD via macOS Keychain or an Argon2id Master Password.</p>
         </article>
         <article class="card">
-          <h3>Browser Login &amp; Bulk Import</h3>
-          <p>Sign in with an isolated incognito WKWebView window or bulk-paste cookies. Includes groups, aliases, notes, presence, and cookie age warnings.</p>
+          <h3>Browser Login &amp; Bulk Queue</h3>
+          <p>Sign in with an isolated incognito WKWebView/WebView2 window (with native Cmd+V paste), run sequential <code>username:password</code> Bulk Login queues, or import cookies.</p>
         </article>
         <article class="card">
           <h3>Launch, Follow &amp; Auto-Relaunch</h3>

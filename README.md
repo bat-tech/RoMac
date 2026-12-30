@@ -23,19 +23,16 @@
 ### Settings — Encrypted Vault & APFS Clones
 ![RoMac Settings](assets/screenshots/settings-dark.png)
 
-### Native Light Appearance
-![RoMac Accounts Dashboard (Light)](assets/screenshots/accounts-light.png)
-
 ## Features
 
 - **Cross-Platform Multi-Instance Support:**
-  - **macOS:** Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox (<username>).app` (near-zero extra disk usage), patches `Contents/Info.plist` with a unique `CFBundleIdentifier` and username-labeled Dock name, and auto-rebuilds stale clones on Roblox updates.
+  - **macOS:** Automatically clones `/Applications/Roblox.app` using APFS copy-on-write (`cp -c -R`) into `~/Library/Application Support/romac/instances/Roblox (<username>).app` (near-zero extra disk usage) while preserving Roblox's official Apple Developer ID signature (no `Info.plist` edits, no Keychain password prompts). Tracks metadata in an external sidecar file, spawns each clone directly with `-protocolString`, deduplicates launches, and auto-rebuilds stale clones on Roblox updates.
   - **Windows:** Holds the `ROBLOX_singletonEvent` / `ROBLOX_singletonMutex` named mutexes so multiple `RobloxPlayerBeta.exe` clients run simultaneously without duplicating game files, with automatic `Versions` folder detection and `RobloxPlayerLauncher.exe` updates.
 - **Account Management & Encrypted Vault:**
-  - **Browser Login:** Opens an isolated incognito WebView window (`WKWebView` on macOS, WebView2 on Windows) and automatically captures `.ROBLOSECURITY`.
+  - **Browser Login & Bulk Login Queue:** Opens an isolated incognito WebView window (`WKWebView` on macOS with full `Cmd+C/V/X/A/Z` Edit menu support, WebView2 on Windows) and automatically captures `.ROBLOSECURITY`. **Bulk Login** queues `username:password` lines sequentially with stdin-fed auto-fill, 1-click copy buttons, skip/retry/stop controls, and in-memory zeroization.
   - **Manual Cookie Import:** Paste single or multi-line `.ROBLOSECURITY` cookies (supports raw tokens, `.ROBLOSECURITY=...`, or `user:pass:cookie` lines).
   - **Encrypted Storage:** AES-256-GCM encrypted `vault.enc` (`0600` permissions on macOS) with AAD binding, unlocked automatically via **macOS Keychain** / **Windows Credential Manager** by default or optionally via **Master Password** (Argon2id), switchable in Settings.
-  - **Organization & Badges:** Groups, aliases, notes, search filter, sorting (`Group + Name`, `Username`, `Alias`, `Last Used`, `Status`), cached avatar headshots, live presence (`In Game`, `Online`, `In Studio`, `Offline`), running PID badges, and cookie age warnings.
+  - **Organization & Status:** Groups, aliases, notes, search filter, sorting (`Group + Name`, `Username`, `Alias`, `Last Used`, `Status`), cached avatar headshots, fast **Refresh Status** button (presence + running instances + avatars) and separate **Validate** action, live presence (`In Game`, `Online`, `In Studio`, `Offline`), running PID badges, and cookie age warnings.
 - **Launching, Bulk Actions, Follow & Auto-Relaunch:**
   - Launch by **Place ID**, **Game URL**, **Job ID**, **VIP / Private Server link**, or modern `roblox.com/share?code=...&type=Server` links.
   - **Bulk Launch** with configurable stagger delay, **Kill Selected**, and **Kill All**.

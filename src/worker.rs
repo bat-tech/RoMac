@@ -26,6 +26,8 @@ struct MonitorState {
     running: HashMap<String, RunningInstance>,
     tracker: RelaunchTracker,
     in_flight_images: HashSet<String>,
+    launching_accounts: HashSet<String>,
+    active_login_cancel: Option<tokio::sync::oneshot::Sender<()>>,
 }
 
 pub fn spawn_worker(
@@ -64,6 +66,8 @@ pub fn spawn_worker(
             running: HashMap::new(),
             tracker: RelaunchTracker::default(),
             in_flight_images: HashSet::new(),
+            launching_accounts: HashSet::new(),
+            active_login_cancel: None,
         }));
 
         // Background process scanner (every 3s)
@@ -265,16 +269,24 @@ pub fn spawn_worker(
                     let mut guard = shared.write().await;
                     guard.tracker.clear_account(&sanitize_id(&account_id));
                 }
-                UiCommand::StartBrowserLogin => {
+                UiCommand::StartBrowserLogin { group, prefill } => {
                     let client = client.clone();
                     let emit = emit.clone();
+                    let shared = Arc::clone(&shared);
+                    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+                    {
+                        let mut guard = shared.write().await;
+                        if let Some(prev) = guard.active_login_cancel.replace(cancel_tx) {
+                            let _ = prev.send(());
+                        }
+                    }
                     emit(WorkerEvent::Status(
                         "Waiting for Roblox login in browser window...".into(),
                     ));
                     tokio::spawn(async move {
-                        let res = match spawn_login_window_async().await {
+                        let res = match spawn_login_window_async(prefill, Some(cancel_rx)).await {
                             Ok(Some(cookie)) => {
-                                match import_single_cookie(&client, &cookie, "Default").await {
+                                match import_single_cookie(&client, &cookie, &group).await {
                                     Ok(imported) => Ok(Some(imported)),
                                     Err(e) => Err(e.to_string()),
                                 }
@@ -282,8 +294,18 @@ pub fn spawn_worker(
                             Ok(None) => Ok(None),
                             Err(e) => Err(e.to_string()),
                         };
+                        {
+                            let mut guard = shared.write().await;
+                            guard.active_login_cancel = None;
+                        }
                         emit(WorkerEvent::BrowserLoginFinished { result: res });
                     });
+                }
+                UiCommand::CancelBrowserLogin => {
+                    let mut guard = shared.write().await;
+                    if let Some(tx) = guard.active_login_cancel.take() {
+                        let _ = tx.send(());
+                    }
                 }
                 UiCommand::ImportCookies { raw_input, group } => {
                     let client = client.clone();
@@ -346,9 +368,12 @@ pub fn spawn_worker(
                     let emit = emit.clone();
                     let shared = Arc::clone(&shared);
                     let paths = paths.clone();
-                    emit(WorkerEvent::Status(
-                        "Refreshing presence, avatars, and instances...".into(),
-                    ));
+                    let status_msg = if validate_cookies {
+                        "Refreshing status and validating sessions..."
+                    } else {
+                        "Refreshing status for all accounts..."
+                    };
+                    emit(WorkerEvent::Status(status_msg.into()));
                     tokio::spawn(async move {
                         let instances_dir = paths.instances_dir.clone();
                         let running = tokio::task::spawn_blocking(move || {
@@ -361,6 +386,39 @@ pub fn spawn_worker(
                             guard.running = running.clone();
                         }
                         emit(WorkerEvent::RunningInstancesUpdated { running });
+
+                        // Fetch live presence & avatars first so status updates feel instant
+                        // even when full cookie validation is requested.
+                        let user_ids: Vec<u64> =
+                            accounts.iter().filter_map(|a| a.numeric_id()).collect();
+                        if !user_ids.is_empty() {
+                            let cookie = accounts
+                                .iter()
+                                .find(|a| a.cookie_valid && !a.cookie.trim().is_empty())
+                                .map(|a| a.cookie.as_str());
+                            let (avatars_res, presences_res) = tokio::join!(
+                                client.fetch_avatar_headshots(&user_ids),
+                                client.fetch_presences(cookie, &user_ids)
+                            );
+                            if let Ok(avatars) = avatars_res {
+                                let mapped = avatars
+                                    .into_iter()
+                                    .map(|(k, v)| (k.to_string(), v))
+                                    .collect();
+                                emit(WorkerEvent::AvatarsUpdated { avatars: mapped });
+                            }
+                            if let Ok(presences) = presences_res {
+                                let mapped: HashMap<String, PresenceInfo> = presences
+                                    .into_iter()
+                                    .map(|(k, v)| (k.to_string(), v))
+                                    .collect();
+                                {
+                                    let mut guard = shared.write().await;
+                                    guard.presences = mapped.clone();
+                                }
+                                emit(WorkerEvent::PresencesUpdated { presences: mapped });
+                            }
+                        }
 
                         if validate_cookies {
                             for acct in &accounts {
@@ -389,33 +447,18 @@ pub fn spawn_worker(
                             }
                         }
 
-                        let user_ids: Vec<u64> =
-                            accounts.iter().filter_map(|a| a.numeric_id()).collect();
-                        if !user_ids.is_empty() {
-                            if let Ok(avatars) = client.fetch_avatar_headshots(&user_ids).await {
-                                let mapped = avatars
-                                    .into_iter()
-                                    .map(|(k, v)| (k.to_string(), v))
-                                    .collect();
-                                emit(WorkerEvent::AvatarsUpdated { avatars: mapped });
+                        emit(WorkerEvent::RefreshFinished {
+                            validated_cookies: validate_cookies,
+                            account_count: accounts.len(),
+                        });
+                        emit(WorkerEvent::Status(
+                            if validate_cookies {
+                                "Refresh complete."
+                            } else {
+                                "Status refreshed."
                             }
-                            let cookie = accounts
-                                .iter()
-                                .find(|a| a.cookie_valid)
-                                .map(|a| a.cookie.as_str());
-                            if let Ok(presences) = client.fetch_presences(cookie, &user_ids).await {
-                                let mapped: HashMap<String, PresenceInfo> = presences
-                                    .into_iter()
-                                    .map(|(k, v)| (k.to_string(), v))
-                                    .collect();
-                                {
-                                    let mut guard = shared.write().await;
-                                    guard.presences = mapped.clone();
-                                }
-                                emit(WorkerEvent::PresencesUpdated { presences: mapped });
-                            }
-                        }
-                        emit(WorkerEvent::Status("Refresh complete.".into()));
+                            .into(),
+                        ));
                     });
                 }
                 UiCommand::LaunchPlaceOrLink {
@@ -434,6 +477,7 @@ pub fn spawn_worker(
                                 text: "Select at least one account to launch.".into(),
                                 level: ToastLevel::Error,
                             });
+                            emit(WorkerEvent::LaunchBatchFinished);
                             return;
                         }
 
@@ -444,6 +488,7 @@ pub fn spawn_worker(
                                     text: e.to_string(),
                                     level: ToastLevel::Error,
                                 });
+                                emit(WorkerEvent::LaunchBatchFinished);
                                 return;
                             }
                         };
@@ -464,6 +509,7 @@ pub fn spawn_worker(
                                             text: format!("Failed to resolve share link: {e}"),
                                             level: ToastLevel::Error,
                                         });
+                                        emit(WorkerEvent::LaunchBatchFinished);
                                         return;
                                     }
                                 }
@@ -524,6 +570,7 @@ pub fn spawn_worker(
                                 text: "Select at least one account to follow with.".into(),
                                 level: ToastLevel::Error,
                             });
+                            emit(WorkerEvent::LaunchBatchFinished);
                             return;
                         }
                         let trimmed = target_input.trim();
@@ -532,6 +579,7 @@ pub fn spawn_worker(
                                 text: "Enter a Roblox username or user ID to follow.".into(),
                                 level: ToastLevel::Error,
                             });
+                            emit(WorkerEvent::LaunchBatchFinished);
                             return;
                         }
 
@@ -548,6 +596,7 @@ pub fn spawn_worker(
                                         text: e.to_string(),
                                         level: ToastLevel::Error,
                                     });
+                                    emit(WorkerEvent::LaunchBatchFinished);
                                     return;
                                 }
                             }
@@ -996,10 +1045,27 @@ async fn launch_batch(
     target: LaunchTarget,
     config: AppConfig,
 ) {
-    let total = accounts.len();
+    let mut queued = Vec::new();
+    {
+        let mut guard = shared.write().await;
+        for acct in accounts {
+            let sid = sanitize_id(&acct.id);
+            if guard.launching_accounts.insert(sid) {
+                queued.push(acct);
+            }
+        }
+    }
+
+    if queued.is_empty() {
+        emit(WorkerEvent::LaunchBatchFinished);
+        return;
+    }
+
+    let total = queued.len();
     let mut launched_ok = 0usize;
 
-    for (idx, acct) in accounts.into_iter().enumerate() {
+    for (idx, acct) in queued.into_iter().enumerate() {
+        let sid = sanitize_id(&acct.id);
         emit(WorkerEvent::Status(format!(
             "Preparing instance {}/{} for {}...",
             idx + 1,
@@ -1007,16 +1073,22 @@ async fn launch_batch(
             acct.username
         )));
 
-        match launch_single_account(&client, &paths, &config, &acct, &target).await {
+        let launch_res = launch_single_account(&client, &paths, &config, &acct, &target).await;
+        {
+            let mut guard = shared.write().await;
+            guard.launching_accounts.remove(&sid);
+        }
+
+        match launch_res {
             Ok(()) => {
                 launched_ok += 1;
                 {
                     let mut guard = shared.write().await;
                     if matches!(target, LaunchTarget::HomeApp) {
-                        guard.tracker.clear_account(&sanitize_id(&acct.id));
+                        guard.tracker.clear_account(&sid);
                     } else {
                         guard.tracker.register_launch(
-                            sanitize_id(&acct.id),
+                            sid,
                             target.clone(),
                             Instant::now(),
                         );
@@ -1070,6 +1142,7 @@ async fn launch_batch(
         });
     }
     emit(WorkerEvent::Status("Ready.".into()));
+    emit(WorkerEvent::LaunchBatchFinished);
 }
 
 async fn launch_single_account(
@@ -1087,6 +1160,14 @@ async fn launch_single_account(
     let aid = acct.id.clone();
     let aid_launch = aid.clone();
     let uname = acct.username.clone();
+
+    #[cfg(target_os = "macos")]
+    {
+        let kill_dir = instances_dir.clone();
+        let kill_aid = aid.clone();
+        let _ = tokio::task::spawn_blocking(move || kill_account_instance(&kill_dir, &kill_aid))
+            .await;
+    }
 
     let clone_app = tokio::task::spawn_blocking(move || {
         ensure_account_bundle(&src_app, &instances_dir, &aid, &uname)
