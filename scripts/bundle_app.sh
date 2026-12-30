@@ -50,6 +50,10 @@ cat > "$BUNDLE_DIR/Contents/Info.plist" <<PLIST
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>RoMac launches Roblox instances that may request microphone access for Roblox Voice Chat.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>RoMac launches Roblox instances that may request camera access for Roblox camera features.</string>
 </dict>
 </plist>
 PLIST
