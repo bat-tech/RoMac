@@ -252,6 +252,9 @@ pub fn spawn_worker(
                     let mut guard = shared.write().await;
                     for acct in &mut guard.accounts {
                         acct.cookie.zeroize();
+                        if let Some(pk) = &mut acct.passkey {
+                            pk.zeroize();
+                        }
                     }
                     guard.accounts = accounts;
                     guard.config = config;
@@ -260,6 +263,9 @@ pub fn spawn_worker(
                     let mut guard = shared.write().await;
                     for acct in &mut guard.accounts {
                         acct.cookie.zeroize();
+                        if let Some(pk) = &mut acct.passkey {
+                            pk.zeroize();
+                        }
                     }
                     guard.accounts.clear();
                     guard.presences.clear();
@@ -280,9 +286,12 @@ pub fn spawn_worker(
                             let _ = prev.send(());
                         }
                     }
-                    emit(WorkerEvent::Status(
-                        "Waiting for Roblox login in browser window...".into(),
-                    ));
+                    let status_msg = if prefill.as_ref().is_some_and(|p| p.passkey.is_some()) {
+                        "Signing in with passkey..."
+                    } else {
+                        "Waiting for Roblox login in browser window..."
+                    };
+                    emit(WorkerEvent::Status(status_msg.into()));
                     tokio::spawn(async move {
                         let res = match spawn_login_window_async(prefill, Some(cancel_rx)).await {
                             Ok(Some(cookie)) => {
@@ -1221,6 +1230,7 @@ async fn import_single_cookie(
         cookie_valid: true,
         auto_relaunch: false,
         avatar_url,
+        passkey: None,
     };
 
     Ok(ImportedAccountResult { account, presence })

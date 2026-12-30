@@ -26,6 +26,8 @@ pub struct Account {
     pub auto_relaunch: bool,
     #[serde(default)]
     pub avatar_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey: Option<crate::bitwarden::PasskeyMaterial>,
 }
 
 fn default_group() -> String {
@@ -70,6 +72,7 @@ impl fmt::Debug for Account {
             .field("cookie_valid", &self.cookie_valid)
             .field("auto_relaunch", &self.auto_relaunch)
             .field("avatar_url", &self.avatar_url)
+            .field("passkey", &self.passkey.as_ref().map(|_| "[REDACTED]"))
             .finish()
     }
 }
@@ -406,6 +409,7 @@ mod tests {
             cookie_valid: true,
             auto_relaunch: false,
             avatar_url: None,
+            passkey: None,
         }
     }
 
@@ -452,5 +456,32 @@ mod tests {
         let dbg = format!("{acct:?}");
         assert!(!dbg.contains("SUPER_SECRET_COOKIE_TOKEN"));
         assert!(dbg.contains("[REDACTED]"));
+    }
+
+    #[test]
+    fn account_debug_redacts_passkey_and_legacy_json_defaults_none() {
+        let mut acct = make_acct("1", "alice", "Default", "");
+        acct.passkey = Some(crate::bitwarden::PasskeyMaterial {
+            credential_id_b64u: "cred-secret".into(),
+            key_pkcs8_b64: "SUPER_SECRET_KEY_MATERIAL".into(),
+            rp_id: "roblox.com".into(),
+            user_handle_b64u: "handle".into(),
+            user_name: "alice".into(),
+            counter: 0,
+        });
+        let dbg = format!("{acct:?}");
+        assert!(!dbg.contains("SUPER_SECRET_KEY_MATERIAL"));
+        assert!(!dbg.contains("cred-secret"));
+        assert!(dbg.contains(r#"passkey: Some("[REDACTED]")"#));
+
+        let legacy_json = r#"{
+            "id": "42",
+            "username": "legacy_user",
+            "display_name": "Legacy",
+            "cookie": "c",
+            "added_at": "2026-01-01T00:00:00Z"
+        }"#;
+        let decoded: Account = serde_json::from_str(legacy_json).unwrap();
+        assert!(decoded.passkey.is_none());
     }
 }

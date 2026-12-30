@@ -37,6 +37,7 @@ pub enum AccountsUiAction {
     KillSelected(Vec<String>),
     RefreshStatus,
     ValidateSessions,
+    ReloginExpiredPasskeys,
     SaveVaultAndSync,
     SaveConfigAndSync,
 }
@@ -185,7 +186,7 @@ pub fn render_accounts_tab(
                     "Bulk Login",
                     !browser_login_busy,
                 )
-                .on_hover_text("Log in to multiple username:password accounts sequentially")
+                .on_hover_text("Bulk log in with Bitwarden passkeys (.json) or username:password lines")
                 .clicked()
                 {
                     action = AccountsUiAction::OpenBulkLogin;
@@ -262,6 +263,10 @@ pub fn render_accounts_tab(
                 action = AccountsUiAction::SaveConfigAndSync;
             }
 
+            let expired_passkey_count = accounts
+                .iter()
+                .filter(|a| !a.cookie_valid && a.passkey.is_some())
+                .count();
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ghost_button(ui, t, "Clear", selected_count > 0).clicked() {
                     state.selected_ids.clear();
@@ -271,6 +276,21 @@ pub fn render_accounts_tab(
                     for a in &filtered {
                         state.selected_ids.insert(a.id.clone());
                     }
+                }
+
+                if expired_passkey_count > 0
+                    && secondary_button(
+                        ui,
+                        t,
+                        &format!("Re-login Expired ({expired_passkey_count})"),
+                        !browser_login_busy,
+                    )
+                    .on_hover_text(
+                        "Silently re-login expired accounts using their saved passkeys",
+                    )
+                    .clicked()
+                {
+                    action = AccountsUiAction::ReloginExpiredPasskeys;
                 }
             });
         },

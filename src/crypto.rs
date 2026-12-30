@@ -251,6 +251,7 @@ mod tests {
                 cookie_valid: true,
                 auto_relaunch: false,
                 avatar_url: None,
+                passkey: None,
             }],
         }
     }

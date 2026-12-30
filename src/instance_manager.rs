@@ -709,12 +709,98 @@ pub fn run_roblox_updater(source_roblox_app: &Path) -> Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn launch_account_instance(_account_id: &str, clone_app: &Path, launch_url: &str) -> Result<()> {
-    launch_cloned_instance(clone_app, launch_url)
+fn profile_dir_for_account(instances_dir: &Path, account_id: &str) -> PathBuf {
+    let base = instances_dir.parent().unwrap_or(instances_dir);
+    base.join("profiles").join(sanitize_id(account_id))
 }
 
 #[cfg(target_os = "macos")]
-pub fn launch_cloned_instance(clone_app: &Path, launch_url: &str) -> Result<()> {
+fn ensure_account_profile_dir(instances_dir: &Path, account_id: &str) -> Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let base = instances_dir.parent().unwrap_or(instances_dir);
+    let profiles_root = base.join("profiles");
+    let profile_dir = profiles_root.join(sanitize_id(account_id));
+    let library = profile_dir.join("Library");
+    for sub in [
+        "Keychains",
+        "HTTPStorages",
+        "Caches",
+        "Preferences",
+        "Logs",
+        "Application Support",
+        "Roblox",
+    ] {
+        fs::create_dir_all(library.join(sub)).with_context(|| {
+            format!(
+                "Failed to create isolated Roblox profile directory {}",
+                library.join(sub).display()
+            )
+        })?;
+    }
+    let _ = fs::set_permissions(&profiles_root, fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(&profile_dir, fs::Permissions::from_mode(0o700));
+    let _ = fs::set_permissions(library.join("Keychains"), fs::Permissions::from_mode(0o700));
+    Ok(profile_dir)
+}
+
+#[cfg(target_os = "macos")]
+fn ensure_profile_keychain(profile_dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let keychains_dir = profile_dir.join("Library").join("Keychains");
+    fs::create_dir_all(&keychains_dir)?;
+    let _ = fs::set_permissions(&keychains_dir, fs::Permissions::from_mode(0o700));
+    let kc_path = keychains_dir.join("login.keychain-db");
+
+    let run_security = |args: &[&str], kc: &Path| -> Result<()> {
+        let out = Command::new("/usr/bin/security")
+            .args(args)
+            .arg(kc)
+            .env("HOME", profile_dir)
+            .env("CFFIXED_USER_HOME", profile_dir)
+            .output()
+            .context("Failed to run /usr/bin/security")?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            bail!(
+                "security {:?} failed for {}: {stderr}",
+                args,
+                kc.display()
+            );
+        }
+        Ok(())
+    };
+
+    if !kc_path.exists() {
+        run_security(&["create-keychain", "-p", ""], &kc_path)?;
+        run_security(&["set-keychain-settings"], &kc_path)?;
+        run_security(&["default-keychain", "-d", "user", "-s"], &kc_path)?;
+        run_security(&["list-keychains", "-d", "user", "-s"], &kc_path)?;
+    }
+
+    let _ = run_security(&["unlock-keychain", "-p", ""], &kc_path);
+    if kc_path.exists() {
+        let _ = fs::set_permissions(&kc_path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn remove_account_profile_dir(instances_dir: &Path, account_id: &str) {
+    let profile_dir = profile_dir_for_account(instances_dir, account_id);
+    if profile_dir.exists() {
+        let _ = fs::remove_dir_all(profile_dir);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn launch_account_instance(account_id: &str, clone_app: &Path, launch_url: &str) -> Result<()> {
+    launch_cloned_instance(account_id, clone_app, launch_url)
+}
+
+#[cfg(target_os = "macos")]
+pub fn launch_cloned_instance(account_id: &str, clone_app: &Path, launch_url: &str) -> Result<()> {
     if !launch_url.starts_with("roblox-player:")
         || launch_url.chars().any(|c| c == '\0' || c == '\r' || c == '\n')
     {
@@ -726,12 +812,23 @@ pub fn launch_cloned_instance(clone_app: &Path, launch_url: &str) -> Result<()> 
         bail!("RobloxPlayer executable not found at {}", player_bin.display());
     }
 
-    // Spawn the cloned RobloxPlayer binary directly with -protocolString instead of /usr/bin/open,
-    // which would otherwise route to /Applications/Roblox.app because the unmodified clone keeps
-    // Roblox's official CFBundleIdentifier (com.roblox.RobloxPlayer) for Developer ID Keychain trust.
+    let instances_dir = clone_app
+        .parent()
+        .ok_or_else(|| anyhow!("Could not resolve instances directory for clone"))?;
+    let profile_dir = ensure_account_profile_dir(instances_dir, account_id)?;
+    if let Err(e) = ensure_profile_keychain(&profile_dir) {
+        tracing::warn!("Could not prepare isolated keychain for {account_id}: {e}");
+    }
+
+    // Spawn the cloned RobloxPlayer binary directly with -protocolString and an isolated
+    // per-account HOME / CFFIXED_USER_HOME so CFNetwork writes each account's
+    // HTTPStorages/com.roblox.RobloxPlayer.binarycookies separately while keeping Roblox's
+    // unmodified Developer ID signature (avoiding Keychain prompts and cross-account logouts).
     let mut child = Command::new(&player_bin)
         .arg("-protocolString")
         .arg(launch_url)
+        .env("HOME", &profile_dir)
+        .env("CFFIXED_USER_HOME", &profile_dir)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -933,6 +1030,7 @@ pub fn delete_clone(instances_dir: &Path, account_id: &str) -> Result<bool> {
             remove_clone_sidecar(&bundle.bundle_path);
         }
     }
+    remove_account_profile_dir(instances_dir, account_id);
     Ok(removed_any)
 }
 
@@ -950,6 +1048,24 @@ pub fn prune_orphan_clones(instances_dir: &Path, valid_account_ids: &HashSet<Str
                 removed += 1;
             }
             remove_clone_sidecar(&bundle.bundle_path);
+            remove_account_profile_dir(instances_dir, &bundle.account_id);
+        }
+    }
+    let profiles_root = instances_dir
+        .parent()
+        .unwrap_or(instances_dir)
+        .join("profiles");
+    if let Ok(entries) = fs::read_dir(profiles_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                if !sanitized_valid.contains(name) {
+                    let _ = fs::remove_dir_all(&path);
+                }
+            }
         }
     }
     removed
@@ -1463,6 +1579,46 @@ mod tests {
         assert!(meta_path.exists());
         remove_clone_sidecar(&clone_root);
         assert!(!meta_path.exists());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn isolated_profile_dir_creates_strict_dirs_and_cleans_up_on_delete() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = std::env::temp_dir().join(format!("ram_mac_profile_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let instances_dir = tmp.join("instances");
+        fs::create_dir_all(&instances_dir).unwrap();
+
+        let p1 = ensure_account_profile_dir(&instances_dir, "111").unwrap();
+        let p2 = ensure_account_profile_dir(&instances_dir, "222").unwrap();
+        assert_ne!(p1, p2);
+        assert!(p1.join("Library").join("HTTPStorages").is_dir());
+        assert!(p2.join("Library").join("HTTPStorages").is_dir());
+        assert!(p1.join("Library").join("Keychains").is_dir());
+        assert_eq!(
+            fs::metadata(p1.join("Library").join("Keychains"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&p1).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(p1.parent().unwrap()).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+
+        let _ = delete_clone(&instances_dir, "111").unwrap();
+        assert!(!p1.exists());
+        assert!(p2.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

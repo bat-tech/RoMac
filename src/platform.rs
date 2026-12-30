@@ -96,3 +96,56 @@ pub fn app_window_title() -> &'static str {
         "RoMac — Roblox Account Manager"
     }
 }
+
+pub fn pick_json_file() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                r#"POSIX path of (choose file with prompt "Select Bitwarden JSON Export" of type {"public.json"})"#,
+            ])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if path.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(path))
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = concat!(
+            "Add-Type -AssemblyName System.Windows.Forms; ",
+            "$d = New-Object System.Windows.Forms.OpenFileDialog; ",
+            "$d.Title = 'Select Bitwarden JSON Export'; ",
+            "$d.Filter = 'JSON files (*.json)|*.json|All files (*.*)|*.*'; ",
+            "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.FileName }"
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-STA", "-Command", script])
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if path.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(path))
+        }
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        None
+    }
+}

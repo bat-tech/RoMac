@@ -1,10 +1,11 @@
+use crate::bitwarden::PasskeyMaterial;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 use tao::dpi::LogicalSize;
 use tao::event::{Event, WindowEvent};
-use tao::event_loop::{ControlFlow, EventLoop};
+use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
@@ -18,10 +19,31 @@ const LOGIN_PREFILL_ARG: &str = "--prefill-stdin";
 const COOKIE_PREFIX: &str = "RAM_COOKIE:";
 const MAX_PREFILL_BYTES: u64 = 64 * 1024;
 
-#[derive(Serialize, Deserialize)]
-struct LoginPrefill {
-    username: String,
-    password: String,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LoginPrefill {
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub passkey: Option<PasskeyMaterial>,
+    #[serde(default)]
+    pub silent_passkey: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum LoginUiEvent {
+    ShowWindow,
+    PasskeyRequested,
+    PasskeySigned,
+}
+
+impl Zeroize for LoginPrefill {
+    fn zeroize(&mut self) {
+        if let Some(p) = &mut self.password {
+            p.zeroize();
+        }
+        if let Some(pk) = &mut self.passkey {
+            pk.zeroize();
+        }
+    }
 }
 
 fn read_prefill_from_stdin() -> Option<LoginPrefill> {
@@ -35,11 +57,16 @@ fn read_prefill_from_stdin() -> Option<LoginPrefill> {
     parsed
 }
 
-pub fn build_login_prefill_script(username: &str, password: &str) -> String {
-    let user_js = serde_json::to_string(username).unwrap_or_else(|_| "\"\"".to_string());
-    let pass_js = serde_json::to_string(password).unwrap_or_else(|_| "\"\"".to_string());
-    format!(
-        r#"(function() {{
+pub fn build_login_init_script(prefill: &LoginPrefill) -> String {
+    let mut parts = Vec::new();
+
+    if prefill.passkey.is_none() && (prefill.username.is_some() || prefill.password.is_some()) {
+        let user_js = serde_json::to_string(prefill.username.as_deref().unwrap_or(""))
+            .unwrap_or_else(|_| "\"\"".to_string());
+        let pass_js = serde_json::to_string(prefill.password.as_deref().unwrap_or(""))
+            .unwrap_or_else(|_| "\"\"".to_string());
+        parts.push(format!(
+            r#"(function() {{
   if (window.location.hostname !== "www.roblox.com" || !window.location.pathname.startsWith("/login")) {{
     return;
   }}
@@ -47,6 +74,7 @@ pub fn build_login_prefill_script(username: &str, password: &str) -> String {
   var p = {pass_js};
   var setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value");
   function setNative(el, val) {{
+    if (!val) return;
     if (setter && setter.set) {{
       setter.set.call(el, val);
     }} else {{
@@ -55,8 +83,8 @@ pub fn build_login_prefill_script(username: &str, password: &str) -> String {
     el.dispatchEvent(new Event("input", {{ bubbles: true }}));
     el.dispatchEvent(new Event("change", {{ bubbles: true }}));
   }}
-  var filledUser = false;
-  var filledPass = false;
+  var filledUser = !u;
+  var filledPass = !p;
   var attempts = 0;
   var timer = window.setInterval(function() {{
     attempts += 1;
@@ -75,34 +103,377 @@ pub fn build_login_prefill_script(username: &str, password: &str) -> String {
     }}
   }}, 250);
 }})();"#
-    )
+        ));
+    }
+
+    if let Some(pk) = &prefill.passkey {
+        let cred_id_js =
+            serde_json::to_string(&pk.credential_id_b64u).unwrap_or_else(|_| "\"\"".to_string());
+        let key_b64_js =
+            serde_json::to_string(&pk.key_pkcs8_b64).unwrap_or_else(|_| "\"\"".to_string());
+        let rp_id_js = serde_json::to_string(&pk.rp_id).unwrap_or_else(|_| "\"\"".to_string());
+        let uh_b64u_js =
+            serde_json::to_string(&pk.user_handle_b64u).unwrap_or_else(|_| "\"\"".to_string());
+        let counter = pk.counter;
+
+        parts.push(format!(
+            r#"(function() {{
+  var host = window.location.hostname.toLowerCase();
+  if (host !== "roblox.com" && !host.endsWith(".roblox.com")) {{
+    return;
+  }}
+  var pk = {{
+    credentialIdB64u: {cred_id_js},
+    keyPkcs8B64: {key_b64_js},
+    rpId: {rp_id_js},
+    userHandleB64u: {uh_b64u_js},
+    counter: {counter}
+  }};
+
+  function b64ToBytes(b64) {{
+    var bin = atob(b64);
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }}
+  function b64uToBytes(b64u) {{
+    if (!b64u) return new Uint8Array(0);
+    var s = b64u.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    return b64ToBytes(s);
+  }}
+  function bytesToB64u(buf) {{
+    var bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    var bin = "";
+    for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  }}
+  function toBytes(src) {{
+    if (src instanceof ArrayBuffer) return new Uint8Array(src);
+    if (ArrayBuffer.isView(src)) return new Uint8Array(src.buffer, src.byteOffset, src.byteLength);
+    return new Uint8Array(0);
+  }}
+  function encodeDerInt(bytes) {{
+    var i = 0;
+    while (i < bytes.length - 1 && bytes[i] === 0) i++;
+    var trimmed = bytes.slice(i);
+    if (trimmed[0] & 0x80) {{
+      var padded = new Uint8Array(trimmed.length + 1);
+      padded[0] = 0;
+      padded.set(trimmed, 1);
+      return padded;
+    }}
+    return trimmed;
+  }}
+  function p1363ToDer(rawSig) {{
+    var sig = toBytes(rawSig);
+    if (sig.length !== 64) return sig;
+    var r = encodeDerInt(sig.slice(0, 32));
+    var s = encodeDerInt(sig.slice(32, 64));
+    var out = new Uint8Array(2 + 2 + r.length + 2 + s.length);
+    var p = 0;
+    out[p++] = 0x30;
+    out[p++] = 2 + r.length + 2 + s.length;
+    out[p++] = 0x02;
+    out[p++] = r.length;
+    out.set(r, p); p += r.length;
+    out[p++] = 0x02;
+    out[p++] = s.length;
+    out.set(s, p);
+    return out;
+  }}
+
+  function notifyHost(msg) {{
+    try {{
+      if (window.ipc && typeof window.ipc.postMessage === "function") {{
+        window.ipc.postMessage(msg);
+      }}
+    }} catch (_) {{}}
+  }}
+
+  var passkeyRequested = false;
+  var passkeySigned = false;
+  var signAttempts = 0;
+
+  if (typeof window.PublicKeyCredential !== "function") {{
+    window.PublicKeyCredential = function() {{}};
+  }}
+  window.PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable = function() {{
+    return Promise.resolve(true);
+  }};
+  window.PublicKeyCredential.isConditionalMediationAvailable = function() {{
+    return Promise.resolve(true);
+  }};
+
+  var credsObj = navigator.credentials;
+  if (!credsObj) {{
+    credsObj = {{}};
+    try {{
+      Object.defineProperty(navigator, "credentials", {{ value: credsObj, configurable: true }});
+    }} catch (_) {{}}
+  }}
+  var protoGet = (window.CredentialsContainer && window.CredentialsContainer.prototype && typeof window.CredentialsContainer.prototype.get === "function")
+    ? window.CredentialsContainer.prototype.get
+    : null;
+  var origGet = typeof credsObj.get === "function"
+    ? credsObj.get.bind(credsObj)
+    : (protoGet ? protoGet.bind(credsObj) : null);
+
+  async function handleGet(options) {{
+    if (!options || !options.publicKey) {{
+      return origGet ? origGet(options) : null;
+    }}
+    if (options.signal && options.signal.aborted) {{
+      return Promise.reject(new DOMException("Aborted", "AbortError"));
+    }}
+    var pkOpts = options.publicKey;
+    var reqRpId = (pkOpts.rpId || window.location.hostname).toLowerCase();
+    var rpOk = reqRpId === pk.rpId ||
+      (host === reqRpId || host.endsWith("." + reqRpId)) &&
+      (reqRpId === "roblox.com" || reqRpId === pk.rpId || pk.rpId.endsWith("." + reqRpId));
+    if (!rpOk) {{
+      return origGet ? origGet(options) : Promise.reject(new DOMException("RP ID mismatch", "NotAllowedError"));
+    }}
+    if (Array.isArray(pkOpts.allowCredentials) && pkOpts.allowCredentials.length > 0) {{
+      var matched = pkOpts.allowCredentials.some(function(c) {{
+        return bytesToB64u(toBytes(c.id)) === pk.credentialIdB64u;
+      }});
+      if (!matched) {{
+        notifyHost("show");
+        return origGet ? origGet(options) : Promise.reject(new DOMException("No matching passkey", "NotAllowedError"));
+      }}
+    }}
+
+    signAttempts += 1;
+    if (signAttempts > 2) {{
+      notifyHost("show");
+      return Promise.reject(new DOMException("Passkey retry limit", "NotAllowedError"));
+    }}
+
+    passkeyRequested = true;
+    notifyHost("passkey_requested");
+
+    var enc = new TextEncoder();
+    var challengeB64u = bytesToB64u(toBytes(pkOpts.challenge));
+    var clientDataJson = JSON.stringify({{
+      type: "webauthn.get",
+      challenge: challengeB64u,
+      origin: window.location.origin,
+      crossOrigin: false
+    }});
+    var clientDataBytes = enc.encode(clientDataJson);
+    var rpIdHash = new Uint8Array(await window.crypto.subtle.digest("SHA-256", enc.encode(reqRpId)));
+    var clientDataHash = new Uint8Array(await window.crypto.subtle.digest("SHA-256", clientDataBytes));
+
+    var authData = new Uint8Array(37);
+    authData.set(rpIdHash, 0);
+    authData[32] = 0x1D; // UP | UV | BE | BS
+    var view = new DataView(authData.buffer);
+    view.setUint32(33, pk.counter >>> 0, false);
+
+    var signedInput = new Uint8Array(authData.length + clientDataHash.length);
+    signedInput.set(authData, 0);
+    signedInput.set(clientDataHash, authData.length);
+
+    var keyDer = b64ToBytes(pk.keyPkcs8B64);
+    var cryptoKey = await window.crypto.subtle.importKey(
+      "pkcs8",
+      keyDer.buffer,
+      {{ name: "ECDSA", namedCurve: "P-256" }},
+      false,
+      ["sign"]
+    );
+    var rawSig = await window.crypto.subtle.sign(
+      {{ name: "ECDSA", hash: "SHA-256" }},
+      cryptoKey,
+      signedInput
+    );
+    var derSig = p1363ToDer(rawSig);
+    var rawId = b64uToBytes(pk.credentialIdB64u);
+    var userHandleBytes = pk.userHandleB64u ? b64uToBytes(pk.userHandleB64u) : null;
+
+    var response = {{
+      clientDataJSON: clientDataBytes.buffer,
+      authenticatorData: authData.buffer,
+      signature: derSig.buffer,
+      userHandle: userHandleBytes ? userHandleBytes.buffer : null
+    }};
+    var idStr = pk.credentialIdB64u;
+    var cred = {{
+      id: idStr,
+      rawId: rawId.buffer,
+      type: "public-key",
+      authenticatorAttachment: "platform",
+      response: response,
+      getClientExtensionResults: function() {{ return {{}}; }},
+      toJSON: function() {{
+        return {{
+          id: idStr,
+          rawId: idStr,
+          type: "public-key",
+          authenticatorAttachment: "platform",
+          response: {{
+            clientDataJSON: bytesToB64u(clientDataBytes),
+            authenticatorData: bytesToB64u(authData),
+            signature: bytesToB64u(derSig),
+            userHandle: userHandleBytes ? bytesToB64u(userHandleBytes) : null
+          }},
+          clientExtensionResults: {{}}
+        }};
+      }}
+    }};
+    try {{
+      if (typeof AuthenticatorAssertionResponse !== "undefined" && AuthenticatorAssertionResponse.prototype) {{
+        Object.setPrototypeOf(response, AuthenticatorAssertionResponse.prototype);
+      }}
+    }} catch (_) {{}}
+    try {{
+      if (typeof PublicKeyCredential !== "undefined" && PublicKeyCredential.prototype) {{
+        Object.setPrototypeOf(cred, PublicKeyCredential.prototype);
+      }}
+    }} catch (_) {{}}
+
+    if (pk.counter > 0) pk.counter = (pk.counter + 1) >>> 0;
+    passkeySigned = true;
+    notifyHost("passkey_signed");
+    return cred;
+  }}
+
+  try {{
+    if (window.CredentialsContainer && window.CredentialsContainer.prototype) {{
+      Object.defineProperty(window.CredentialsContainer.prototype, "get", {{
+        value: handleGet,
+        configurable: true,
+        writable: true
+      }});
+    }}
+  }} catch (_) {{}}
+  try {{
+    Object.defineProperty(credsObj, "get", {{ value: handleGet, configurable: true, writable: true }});
+  }} catch (_) {{
+    credsObj.get = handleGet;
+  }}
+
+  if (window.location.hostname === "www.roblox.com" && window.location.pathname.startsWith("/login")) {{
+    function isVisible(el) {{
+      if (!el) return false;
+      var style = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (style && (style.display === "none" || style.visibility === "hidden" || style.opacity === "0")) {{
+        return false;
+      }}
+      return el.offsetWidth > 0 && el.offsetHeight > 0;
+    }}
+
+    var ticks = 0;
+    var focusedInput = false;
+    var clickedPasskeyBtn = false;
+    var excludedTerms = ["password", "forgot", "help", "learn", "support", "create", "add"];
+
+    var watcher = window.setInterval(function() {{
+      ticks += 1;
+
+      var captchaEls = document.querySelectorAll(
+        'iframe[src*="arkose"], iframe[src*="funcaptcha"], iframe[src*="captcha"], #arkose-iframe, [data-testid*="captcha"]'
+      );
+      for (var i = 0; i < captchaEls.length; i++) {{
+        if (isVisible(captchaEls[i])) {{
+          notifyHost("show");
+          window.clearInterval(watcher);
+          return;
+        }}
+      }}
+
+      var errEls = document.querySelectorAll('.login-error, #login-form-error, .form-error, [role="alert"]');
+      for (var j = 0; j < errEls.length; j++) {{
+        if (isVisible(errEls[j]) && (errEls[j].textContent || "").trim().length > 0) {{
+          notifyHost("show");
+          window.clearInterval(watcher);
+          return;
+        }}
+      }}
+
+      if (!passkeyRequested) {{
+        if (ticks >= 2 && !focusedInput) {{
+          var uEl = document.getElementById("login-username") || document.querySelector('input[autocomplete*="webauthn"]');
+          if (uEl) {{
+            focusedInput = true;
+            try {{ uEl.focus(); }} catch (_) {{}}
+            try {{ uEl.dispatchEvent(new Event("focus", {{ bubbles: true }})); }} catch (_) {{}}
+          }}
+        }}
+        if (ticks >= 5 && !clickedPasskeyBtn) {{
+          var candidates = document.querySelectorAll('button, a, [role="button"]');
+          for (var k = 0; k < candidates.length; k++) {{
+            var btn = candidates[k];
+            if (!isVisible(btn) || btn.disabled) continue;
+            var txt = (btn.textContent || "").trim().toLowerCase();
+            if (!txt.includes("passkey")) continue;
+            var blocked = excludedTerms.some(function(term) {{ return txt.includes(term); }});
+            if (blocked) continue;
+            clickedPasskeyBtn = true;
+            btn.click();
+            break;
+          }}
+        }}
+        if (ticks >= 14) {{
+          notifyHost("show");
+          window.clearInterval(watcher);
+          return;
+        }}
+      }}
+
+      if (passkeySigned || ticks >= 20) {{
+        window.clearInterval(watcher);
+      }}
+    }}, 350);
+  }}
+}})();"#
+        ));
+    }
+
+    parts.join("\n")
 }
 
 pub fn run_login_window() -> Result<()> {
     let wants_prefill = std::env::args().any(|a| a == LOGIN_PREFILL_ARG);
+    let mut silent_passkey = false;
     let mut prefill_script = if wants_prefill {
         read_prefill_from_stdin().map(|mut creds| {
-            let s = build_login_prefill_script(&creds.username, &creds.password);
-            creds.username.zeroize();
-            creds.password.zeroize();
+            silent_passkey = creds.silent_passkey && creds.passkey.is_some();
+            let s = build_login_init_script(&creds);
+            creds.zeroize();
             s
         })
     } else {
         None
     };
 
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<LoginUiEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
     install_macos_edit_menu();
 
     let window = WindowBuilder::new()
         .with_title("Roblox Login — RoMac")
         .with_inner_size(LogicalSize::new(520.0, 720.0))
+        .with_visible(!silent_passkey)
         .build(&event_loop)
         .context("Failed to create login window")?;
 
     let mut builder = WebViewBuilder::new()
         .with_incognito(true)
+        .with_ipc_handler(move |req| match req.body().as_str() {
+            "show" => {
+                let _ = proxy.send_event(LoginUiEvent::ShowWindow);
+            }
+            "passkey_requested" => {
+                let _ = proxy.send_event(LoginUiEvent::PasskeyRequested);
+            }
+            "passkey_signed" => {
+                let _ = proxy.send_event(LoginUiEvent::PasskeySigned);
+            }
+            _ => {}
+        })
         .with_navigation_handler(|raw_url| {
             Url::parse(&raw_url)
                 .map(|u| u.scheme() == "https")
@@ -122,11 +493,18 @@ pub fn run_login_window() -> Result<()> {
         s.zeroize();
     }
 
-    let mut next_poll = Instant::now() + Duration::from_millis(500);
+    let mut next_poll = Instant::now() + Duration::from_millis(250);
     let mut emitted = false;
+    let mut revealed = !silent_passkey;
+    let mut reveal_deadline = Instant::now() + Duration::from_secs(6);
 
     event_loop.run(move |event, _, control_flow| {
-        *control_flow = ControlFlow::WaitUntil(next_poll);
+        let wait_until = if revealed {
+            next_poll
+        } else {
+            next_poll.min(reveal_deadline)
+        };
+        *control_flow = ControlFlow::WaitUntil(wait_until);
 
         match event {
             Event::WindowEvent {
@@ -135,16 +513,34 @@ pub fn run_login_window() -> Result<()> {
             } => {
                 *control_flow = ControlFlow::Exit;
             }
+            Event::UserEvent(LoginUiEvent::PasskeyRequested) => {}
+            Event::UserEvent(LoginUiEvent::PasskeySigned) => {
+                if !revealed {
+                    reveal_deadline = Instant::now() + Duration::from_secs(5);
+                }
+            }
+            Event::UserEvent(LoginUiEvent::ShowWindow) => {
+                if !revealed && !emitted {
+                    window.set_visible(true);
+                    window.set_focus();
+                    revealed = true;
+                }
+            }
             Event::MainEventsCleared => {
                 let now = Instant::now();
                 if now >= next_poll && !emitted {
-                    next_poll = now + Duration::from_millis(500);
+                    next_poll = now + Duration::from_millis(250);
                     if let Some(cookie_val) = poll_roblosecurity(&webview) {
                         emitted = true;
                         println!("{COOKIE_PREFIX}{cookie_val}");
                         let _ = std::io::stdout().flush();
                         *control_flow = ControlFlow::Exit;
                     }
+                }
+                if !revealed && !emitted && now >= reveal_deadline {
+                    window.set_visible(true);
+                    window.set_focus();
+                    revealed = true;
                 }
             }
             _ => {}
@@ -187,7 +583,7 @@ fn poll_roblosecurity(webview: &wry::WebView) -> Option<String> {
 }
 
 pub async fn spawn_login_window_async(
-    prefill: Option<(String, String)>,
+    prefill: Option<LoginPrefill>,
     mut cancel_rx: Option<oneshot::Receiver<()>>,
 ) -> Result<Option<String>> {
     let exe = std::env::current_exe().context("Failed to resolve current executable path")?;
@@ -205,13 +601,9 @@ pub async fn spawn_login_window_async(
         .spawn()
         .context("Failed to launch browser login window")?;
 
-    if let Some((mut username, mut password)) = prefill {
-        let mut payload = serde_json::to_vec(&LoginPrefill {
-            username: std::mem::take(&mut username),
-            password: std::mem::take(&mut password),
-        })?;
-        username.zeroize();
-        password.zeroize();
+    if let Some(mut data) = prefill {
+        let mut payload = serde_json::to_vec(&data)?;
+        data.zeroize();
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(&payload).await;
             let _ = stdin.flush().await;
@@ -378,12 +770,48 @@ mod tests {
 
     #[test]
     fn prefill_script_escapes_special_chars_and_guards_origin() {
-        let script = build_login_prefill_script("user\"name\\1", "p'ass\nword</script>");
+        let script = build_login_init_script(&LoginPrefill {
+            username: Some("user\"name\\1".into()),
+            password: Some("p'ass\nword</script>".into()),
+            passkey: None,
+            silent_passkey: false,
+        });
         assert!(script.contains(r#"window.location.hostname !== "www.roblox.com""#));
         assert!(script.contains(r#"!window.location.pathname.startsWith("/login")"#));
         assert!(script.contains(r#"var u = "user\"name\\1";"#));
         assert!(script.contains(r#"var p = "p'ass\nword</script>";"#));
         assert!(!script.contains(".submit("));
         assert!(!script.contains(".click("));
+        assert!(!script.contains("p1363ToDer"));
+    }
+
+    #[test]
+    fn passkey_script_wires_webauthn_and_guards_roblox_domain() {
+        let script = build_login_init_script(&LoginPrefill {
+            username: Some("ShouldNotFill".into()),
+            password: Some("ShouldNotFillPw".into()),
+            passkey: Some(PasskeyMaterial {
+                credential_id_b64u: "cred-id-123".into(),
+                key_pkcs8_b64: "AAAA".into(),
+                rp_id: "roblox.com".into(),
+                user_handle_b64u: "dXNlcg".into(),
+                user_name: "AltPasskey".into(),
+                counter: 5,
+            }),
+            silent_passkey: true,
+        });
+        assert!(!script.contains("ShouldNotFill"));
+        assert!(!script.contains("ShouldNotFillPw"));
+        assert!(script.contains(r#"host !== "roblox.com" && !host.endsWith(".roblox.com")"#));
+        assert!(script.contains(r#"credentialIdB64u: "cred-id-123""#));
+        assert!(script.contains("CredentialsContainer.prototype"));
+        assert!(script.contains("p1363ToDer"));
+        assert!(script.contains("isUserVerifyingPlatformAuthenticatorAvailable"));
+        assert!(script.contains("counter: 5"));
+        assert!(script.contains("if (pk.counter > 0) pk.counter = (pk.counter + 1) >>> 0;"));
+        assert!(script.contains(r#"iframe[src*="arkose"]"#));
+        assert!(script.contains(r#"notifyHost("show")"#));
+        assert!(script.contains(r#"txt.includes("passkey")"#));
+        assert!(!script.contains(".submit("));
     }
 }

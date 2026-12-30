@@ -24,7 +24,7 @@ use egui::{CornerRadius, Frame, Margin, RichText, Stroke};
 use games::{render_games_tab, GamesUiAction, GamesViewState};
 use launch_bar::{render_footer_status_bar, render_launch_bar, LaunchBarAction, LaunchBarState};
 use modals::{
-    parse_bulk_login_lines, render_modals, BulkLoginEntry, BulkLoginModal, BulkLoginStatus,
+    parse_bulk_login_input, render_modals, BulkLoginEntry, BulkLoginModal, BulkLoginStatus,
     ConfirmDeleteModal, EditAccountModal, ImportCookieModal, ModalAction, PasswordSetupModal,
 };
 use settings::{render_settings_tab, SettingsAction};
@@ -229,6 +229,7 @@ impl RamMacApp {
                 cookie_valid: true,
                 auto_relaunch: true,
                 avatar_url: Some("demo://avatar/100001".into()),
+                passkey: None,
             },
             Account {
                 id: "100002".into(),
@@ -244,6 +245,7 @@ impl RamMacApp {
                 cookie_valid: true,
                 auto_relaunch: true,
                 avatar_url: Some("demo://avatar/100002".into()),
+                passkey: None,
             },
             Account {
                 id: "100003".into(),
@@ -259,6 +261,7 @@ impl RamMacApp {
                 cookie_valid: true,
                 auto_relaunch: true,
                 avatar_url: Some("demo://avatar/100003".into()),
+                passkey: None,
             },
             Account {
                 id: "100004".into(),
@@ -274,6 +277,7 @@ impl RamMacApp {
                 cookie_valid: true,
                 auto_relaunch: false,
                 avatar_url: Some("demo://avatar/100004".into()),
+                passkey: None,
             },
             Account {
                 id: "100005".into(),
@@ -289,6 +293,7 @@ impl RamMacApp {
                 cookie_valid: true,
                 auto_relaunch: false,
                 avatar_url: Some("demo://avatar/100005".into()),
+                passkey: None,
             },
         ];
 
@@ -582,6 +587,9 @@ impl RamMacApp {
             if acct.avatar_url.is_some() {
                 existing.avatar_url = acct.avatar_url;
             }
+            if acct.passkey.is_some() {
+                existing.passkey = acct.passkey;
+            }
             if existing.group.trim().is_empty() && !acct.group.trim().is_empty() {
                 existing.group = acct.group;
             }
@@ -617,7 +625,16 @@ impl RamMacApp {
                     self.status_text = "Ready".to_string();
                     let bulk_idx = self.bulk_login_modal.current_idx;
                     match result {
-                        Ok(Some(imported)) => {
+                        Ok(Some(mut imported)) => {
+                            if let Some(idx) = bulk_idx {
+                                if self.bulk_login_modal.save_passkeys_to_vault {
+                                    imported.account.passkey = self
+                                        .bulk_login_modal
+                                        .entries
+                                        .get(idx)
+                                        .and_then(|e| e.passkey.clone());
+                                }
+                            }
                             let uname = imported.account.username.clone();
                             let uid = imported.account.id.clone();
                             if let Some(p) = imported.presence {
@@ -631,7 +648,7 @@ impl RamMacApp {
                             if let Some(idx) = bulk_idx {
                                 if let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) {
                                     entry.status = BulkLoginStatus::Done(uname);
-                                    entry.password.zeroize();
+                                    entry.zeroize();
                                 }
                                 if self.bulk_login_modal.stop_requested {
                                     self.bulk_login_modal.stop_requested = false;
@@ -640,7 +657,7 @@ impl RamMacApp {
                                 } else if let Some(next_idx) =
                                     self.bulk_login_modal.next_pending_index(idx + 1)
                                 {
-                                    self.launch_bulk_login_index(next_idx);
+                                    self.launch_bulk_login_index(next_idx, false);
                                 } else {
                                     self.bulk_login_modal.current_idx = None;
                                     self.bulk_login_modal.paused = false;
@@ -666,7 +683,7 @@ impl RamMacApp {
                                         self.bulk_login_modal.entries.get_mut(idx)
                                     {
                                         entry.status = BulkLoginStatus::Skipped;
-                                        entry.password.zeroize();
+                                        entry.zeroize();
                                     }
                                     self.bulk_login_modal.current_idx = None;
                                     self.bulk_login_modal.paused = false;
@@ -676,12 +693,12 @@ impl RamMacApp {
                                         self.bulk_login_modal.entries.get_mut(idx)
                                     {
                                         entry.status = BulkLoginStatus::Skipped;
-                                        entry.password.zeroize();
+                                        entry.zeroize();
                                     }
                                     if let Some(next_idx) =
                                         self.bulk_login_modal.next_pending_index(idx + 1)
                                     {
-                                        self.launch_bulk_login_index(next_idx);
+                                        self.launch_bulk_login_index(next_idx, false);
                                     } else {
                                         self.bulk_login_modal.current_idx = None;
                                         self.bulk_login_modal.paused = false;
@@ -1085,6 +1102,9 @@ impl RamMacApp {
     fn lock_vault_and_scrub(&mut self) {
         for acct in &mut self.accounts {
             acct.cookie.zeroize();
+            if let Some(pk) = &mut acct.passkey {
+                pk.zeroize();
+            }
         }
         self.accounts.clear();
         self.presences.clear();
@@ -1116,16 +1136,40 @@ impl RamMacApp {
         });
     }
 
-    fn launch_bulk_login_index(&mut self, idx: usize) {
+    fn launch_bulk_login_index(&mut self, idx: usize, force_visible: bool) {
         let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) else {
             self.bulk_login_modal.current_idx = None;
             return;
         };
         entry.status = BulkLoginStatus::InProgress;
-        let prefill = if self.bulk_login_modal.auto_fill {
-            Some((entry.username.clone(), entry.password.clone()))
+        let prefill = if let Some(pk) = entry.passkey.clone() {
+            Some(crate::login_webview::LoginPrefill {
+                username: None,
+                password: None,
+                passkey: Some(pk),
+                silent_passkey: !force_visible && self.bulk_login_modal.silent_passkeys,
+            })
         } else {
-            None
+            let username = if self.bulk_login_modal.auto_fill {
+                entry.username.clone()
+            } else {
+                None
+            };
+            let password = if self.bulk_login_modal.auto_fill {
+                entry.password.clone()
+            } else {
+                None
+            };
+            if username.is_some() || password.is_some() {
+                Some(crate::login_webview::LoginPrefill {
+                    username,
+                    password,
+                    passkey: None,
+                    silent_passkey: false,
+                })
+            } else {
+                None
+            }
         };
         let group = if self.bulk_login_modal.group.trim().is_empty() {
             "Default".to_string()
@@ -1138,6 +1182,29 @@ impl RamMacApp {
         self.bulk_login_modal.stop_requested = false;
         self.browser_login_busy = true;
         let _ = self.cmd_tx.send(UiCommand::StartBrowserLogin { group, prefill });
+    }
+
+    fn start_saved_passkey_relogin(&mut self, targets: Vec<Account>) {
+        let entries: Vec<BulkLoginEntry> = targets
+            .into_iter()
+            .filter_map(|acct| {
+                let pk = acct.passkey?;
+                Some(BulkLoginEntry {
+                    label: acct.username,
+                    username: None,
+                    password: None,
+                    passkey: Some(pk),
+                    status: BulkLoginStatus::Pending,
+                })
+            })
+            .collect();
+        if entries.is_empty() {
+            return;
+        }
+        self.bulk_login_modal.clear_and_zeroize();
+        self.bulk_login_modal.open = true;
+        self.bulk_login_modal.entries = entries;
+        self.launch_bulk_login_index(0, false);
     }
 }
 
@@ -1578,6 +1645,15 @@ impl eframe::App for RamMacApp {
                                     validate_cookies: true,
                                 });
                             }
+                            AccountsUiAction::ReloginExpiredPasskeys => {
+                                let expired: Vec<Account> = self
+                                    .accounts
+                                    .iter()
+                                    .filter(|a| !a.cookie_valid && a.passkey.is_some())
+                                    .cloned()
+                                    .collect();
+                                self.start_saved_passkey_relogin(expired);
+                            }
                             AccountsUiAction::OpenEdit(aid) => {
                                 if let Some(acct) = self.accounts.iter().find(|a| a.id == aid) {
                                     self.edit_modal = Some(EditAccountModal {
@@ -1588,6 +1664,7 @@ impl eframe::App for RamMacApp {
                                         description: acct.description.clone(),
                                         replacement_cookie: String::new(),
                                         auto_relaunch: acct.auto_relaunch,
+                                        has_passkey: acct.passkey.is_some(),
                                     });
                                 }
                             }
@@ -1940,6 +2017,11 @@ impl eframe::App for RamMacApp {
                     });
                 }
             }
+            ModalAction::ReloginAccountWithPasskey(aid) => {
+                if let Some(acct) = self.accounts.iter().find(|a| a.id == aid).cloned() {
+                    self.start_saved_passkey_relogin(vec![acct]);
+                }
+            }
             ModalAction::ConfirmDelete {
                 account_id,
                 delete_clone,
@@ -1947,6 +2029,9 @@ impl eframe::App for RamMacApp {
                 for acct in &mut self.accounts {
                     if acct.id == account_id {
                         acct.cookie.zeroize();
+                        if let Some(pk) = &mut acct.passkey {
+                            pk.zeroize();
+                        }
                     }
                 }
                 self.accounts.retain(|a| a.id != account_id);
@@ -2020,23 +2105,58 @@ impl eframe::App for RamMacApp {
                 );
             }
             ModalAction::StartBulkLoginQueue => {
-                let parsed = parse_bulk_login_lines(&self.bulk_login_modal.raw_input);
-                self.bulk_login_modal.raw_input.zeroize();
-                self.bulk_login_modal.entries = parsed
-                    .into_iter()
-                    .map(|(username, password)| BulkLoginEntry {
-                        username,
-                        password,
-                        status: BulkLoginStatus::Pending,
-                    })
-                    .collect();
-                if !self.bulk_login_modal.entries.is_empty() {
-                    self.launch_bulk_login_index(0);
+                match parse_bulk_login_input(&self.bulk_login_modal.raw_input) {
+                    Ok(parsed) => {
+                        self.bulk_login_modal.raw_input.zeroize();
+                        self.bulk_login_modal.load_error = None;
+                        self.bulk_login_modal.entries = parsed
+                            .into_iter()
+                            .map(|cred| BulkLoginEntry {
+                                label: cred.label,
+                                username: cred.username,
+                                password: cred.password,
+                                passkey: cred.passkey,
+                                status: BulkLoginStatus::Pending,
+                            })
+                            .collect();
+                        if !self.bulk_login_modal.entries.is_empty() {
+                            self.launch_bulk_login_index(0, false);
+                        }
+                    }
+                    Err(err) => {
+                        self.bulk_login_modal.load_error = Some(err);
+                    }
+                }
+            }
+            ModalAction::LoadBitwardenJsonFile => {
+                if let Some(path) = crate::platform::pick_json_file() {
+                    const MAX_BW_JSON_BYTES: u64 = 10 * 1024 * 1024;
+                    match std::fs::metadata(&path) {
+                        Ok(meta) if meta.len() > MAX_BW_JSON_BYTES => {
+                            self.bulk_login_modal.load_error =
+                                Some("Selected JSON file is too large (max 10 MB).".to_string());
+                        }
+                        Ok(_) => match std::fs::read_to_string(&path) {
+                            Ok(contents) => {
+                                self.bulk_login_modal.raw_input.zeroize();
+                                self.bulk_login_modal.raw_input = contents;
+                                self.bulk_login_modal.load_error = None;
+                            }
+                            Err(e) => {
+                                self.bulk_login_modal.load_error =
+                                    Some(format!("Failed to read JSON file: {e}"));
+                            }
+                        },
+                        Err(e) => {
+                            self.bulk_login_modal.load_error =
+                                Some(format!("Failed to access JSON file: {e}"));
+                        }
+                    }
                 }
             }
             ModalAction::BulkLoginLaunchCurrent => {
                 if let Some(idx) = self.bulk_login_modal.current_idx {
-                    self.launch_bulk_login_index(idx);
+                    self.launch_bulk_login_index(idx, true);
                 }
             }
             ModalAction::BulkLoginSkipCurrent => {
@@ -2047,10 +2167,10 @@ impl eframe::App for RamMacApp {
                     } else {
                         if let Some(entry) = self.bulk_login_modal.entries.get_mut(idx) {
                             entry.status = BulkLoginStatus::Skipped;
-                            entry.password.zeroize();
+                            entry.zeroize();
                         }
                         if let Some(next_idx) = self.bulk_login_modal.next_pending_index(idx + 1) {
-                            self.launch_bulk_login_index(next_idx);
+                            self.launch_bulk_login_index(next_idx, false);
                         } else {
                             self.bulk_login_modal.current_idx = None;
                             self.bulk_login_modal.paused = false;
@@ -2068,7 +2188,7 @@ impl eframe::App for RamMacApp {
                             if matches!(entry.status, BulkLoginStatus::Pending | BulkLoginStatus::InProgress)
                             {
                                 entry.status = BulkLoginStatus::Skipped;
-                                entry.password.zeroize();
+                                entry.zeroize();
                             }
                         }
                     }

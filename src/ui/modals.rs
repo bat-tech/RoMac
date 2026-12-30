@@ -1,3 +1,4 @@
+use crate::bitwarden::{parse_bitwarden_json, ImportedBulkCredential, PasskeyMaterial};
 use crate::ui::theme::{
     centered_overlay_backdrop, danger_button, ghost_button, primary_button, secondary_button,
     status_pill, styled_text_edit, ThemeColors,
@@ -16,14 +17,21 @@ pub enum BulkLoginStatus {
 }
 
 pub struct BulkLoginEntry {
-    pub username: String,
-    pub password: String,
+    pub label: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub passkey: Option<PasskeyMaterial>,
     pub status: BulkLoginStatus,
 }
 
 impl Zeroize for BulkLoginEntry {
     fn zeroize(&mut self) {
-        self.password.zeroize();
+        if let Some(p) = &mut self.password {
+            p.zeroize();
+        }
+        if let Some(pk) = &mut self.passkey {
+            pk.zeroize();
+        }
     }
 }
 
@@ -32,6 +40,9 @@ pub struct BulkLoginModal {
     pub raw_input: String,
     pub group: String,
     pub auto_fill: bool,
+    pub silent_passkeys: bool,
+    pub save_passkeys_to_vault: bool,
+    pub load_error: Option<String>,
     pub entries: Vec<BulkLoginEntry>,
     pub current_idx: Option<usize>,
     pub paused: bool,
@@ -46,6 +57,9 @@ impl Default for BulkLoginModal {
             raw_input: String::new(),
             group: "Default".to_string(),
             auto_fill: true,
+            silent_passkeys: true,
+            save_passkeys_to_vault: true,
+            load_error: None,
             entries: Vec::new(),
             current_idx: None,
             paused: false,
@@ -58,6 +72,7 @@ impl Default for BulkLoginModal {
 impl BulkLoginModal {
     pub fn clear_and_zeroize(&mut self) {
         self.raw_input.zeroize();
+        self.load_error = None;
         for entry in &mut self.entries {
             entry.zeroize();
         }
@@ -94,6 +109,26 @@ impl BulkLoginModal {
             .filter(|e| matches!(e.status, BulkLoginStatus::Done(_)))
             .count()
     }
+}
+
+pub fn parse_bulk_login_input(raw: &str) -> Result<Vec<ImportedBulkCredential>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.starts_with('{') {
+        return parse_bitwarden_json(trimmed).map_err(|e| e.to_string());
+    }
+    let lines = parse_bulk_login_lines(trimmed);
+    Ok(lines
+        .into_iter()
+        .map(|(u, p)| ImportedBulkCredential {
+            label: u.clone(),
+            username: Some(u),
+            password: Some(p),
+            passkey: None,
+        })
+        .collect())
 }
 
 pub fn parse_bulk_login_lines(raw: &str) -> Vec<(String, String)> {
@@ -136,6 +171,7 @@ pub struct EditAccountModal {
     pub description: String,
     pub replacement_cookie: String,
     pub auto_relaunch: bool,
+    pub has_passkey: bool,
 }
 
 pub struct ConfirmDeleteModal {
@@ -167,6 +203,7 @@ pub enum ModalAction {
         auto_relaunch: bool,
     },
     RevalidateAccount(String),
+    ReloginAccountWithPasskey(String),
     ConfirmDelete {
         account_id: String,
         delete_clone: bool,
@@ -175,6 +212,7 @@ pub enum ModalAction {
     OpenUpdateDownload(String),
     SkipUpdateVersion(String),
     StartBulkLoginQueue,
+    LoadBitwardenJsonFile,
     BulkLoginLaunchCurrent,
     BulkLoginSkipCurrent,
     BulkLoginStopQueue,
@@ -231,7 +269,7 @@ pub fn render_modals(
                 if !is_queue {
                     ui.label(
                         RichText::new(
-                            "Paste one account per line as username:password. Passwords stay in memory only and are wiped when the queue finishes or closes.",
+                            "Paste username:password lines or load an unencrypted Bitwarden .json export. Roblox passkeys sign in automatically with zero clicks; credentials stay in memory unless saved to your encrypted vault.",
                         )
                         .small()
                         .color(t.text_secondary),
@@ -240,43 +278,96 @@ pub fn render_modals(
 
                     ui.horizontal(|ui| {
                         ui.label("Group");
+                        ui.add(styled_text_edit(
+                            &mut bulk_login_modal.group,
+                            180.0,
+                            "Default",
+                        ));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.add(styled_text_edit(
-                                &mut bulk_login_modal.group,
-                                220.0,
-                                "Default",
-                            ));
+                            if secondary_button(ui, t, "Load Bitwarden .json...", true)
+                                .on_hover_text(
+                                    "Import Roblox logins and passkeys from an unencrypted Bitwarden JSON export",
+                                )
+                                .clicked()
+                            {
+                                action = ModalAction::LoadBitwardenJsonFile;
+                            }
                         });
                     });
 
                     ui.add_space(8.0);
-                    ui.add(
+                    let edit_resp = ui.add(
                         egui::TextEdit::multiline(&mut bulk_login_modal.raw_input)
                             .desired_rows(7)
                             .desired_width(f32::INFINITY)
-                            .hint_text("AltAccount01:MyPassword1\nAltAccount02:MyPassword2"),
+                            .hint_text(
+                                "AltAccount01:MyPassword1\nAltAccount02:MyPassword2\n— or click \"Load Bitwarden .json...\" above",
+                            ),
                     );
+                    if edit_resp.changed() {
+                        bulk_login_modal.load_error = None;
+                    }
 
-                    let parsed_count = parse_bulk_login_lines(&bulk_login_modal.raw_input).len();
+                    let parse_result = parse_bulk_login_input(&bulk_login_modal.raw_input);
+                    let (parsed_count, passkey_count, parse_err) = match parse_result {
+                        Ok(mut list) => {
+                            let pk = list.iter().filter(|c| c.passkey.is_some()).count();
+                            let total = list.len();
+                            for c in &mut list {
+                                c.zeroize();
+                            }
+                            (total, pk, None)
+                        }
+                        Err(err) => (0, 0, Some(err)),
+                    };
+                    let display_err = bulk_login_modal.load_error.as_deref().or(parse_err.as_deref());
+                    if let Some(err_msg) = display_err {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(err_msg).small().color(t.danger));
+                    }
+
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.checkbox(
-                            &mut bulk_login_modal.auto_fill,
-                            "Auto-fill username & password in login window",
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let label_color = if parsed_count > 0 {
-                                t.success
+                        let status_txt = if parsed_count == 0 {
+                            "0 accounts ready".to_string()
+                        } else if passkey_count > 0 {
+                            let pw_count = parsed_count - passkey_count;
+                            if pw_count > 0 {
+                                format!(
+                                    "{parsed_count} ready ({passkey_count} passkey, {pw_count} password)"
+                                )
                             } else {
-                                t.text_muted
-                            };
-                            ui.label(
-                                RichText::new(format!("{parsed_count} account(s) ready"))
-                                    .small()
-                                    .color(label_color),
+                                format!("{parsed_count} passkey account(s) ready")
+                            }
+                        } else {
+                            format!("{parsed_count} account(s) ready")
+                        };
+                        let label_color = if parsed_count > 0 {
+                            t.success
+                        } else {
+                            t.text_muted
+                        };
+                        if parsed_count == 0 || parsed_count > passkey_count {
+                            ui.checkbox(
+                                &mut bulk_login_modal.auto_fill,
+                                "Auto-fill username & password in login window",
                             );
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(status_txt).small().color(label_color));
                         });
                     });
+                    if passkey_count > 0 {
+                        ui.add_space(4.0);
+                        ui.checkbox(
+                            &mut bulk_login_modal.silent_passkeys,
+                            "Run passkeys silently (show window only if Roblox asks for verification)",
+                        );
+                        ui.checkbox(
+                            &mut bulk_login_modal.save_passkeys_to_vault,
+                            "Save passkeys in encrypted vault (1-click re-login later)",
+                        );
+                    }
 
                     ui.add_space(12.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -343,15 +434,35 @@ pub fn render_modals(
                                 .inner_margin(Margin::same(12))
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(&cur.username).strong());
+                                        ui.label(RichText::new(&cur.label).strong());
+                                        if cur.passkey.is_some() {
+                                            status_pill(
+                                                ui,
+                                                "Passkey",
+                                                t.accent,
+                                                t.accent.gamma_multiply(0.14),
+                                            );
+                                        } else {
+                                            status_pill(
+                                                ui,
+                                                "Password",
+                                                t.text_secondary,
+                                                t.stripe,
+                                            );
+                                        }
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
                                                 match &cur.status {
                                                     BulkLoginStatus::InProgress => {
+                                                        let pill_label = if cur.passkey.is_some() {
+                                                            "Signing in..."
+                                                        } else {
+                                                            "Waiting for login"
+                                                        };
                                                         status_pill(
                                                             ui,
-                                                            "Waiting for login",
+                                                            pill_label,
                                                             t.accent,
                                                             t.accent.gamma_multiply(0.14),
                                                         );
@@ -376,21 +487,35 @@ pub fn render_modals(
                                             },
                                         );
                                     });
+                                    if cur.passkey.is_some() {
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            RichText::new(
+                                                "Signing in automatically with passkey — no clicks needed (window only opens if Roblox asks for verification).",
+                                            )
+                                            .small()
+                                            .color(t.text_secondary),
+                                        );
+                                    }
                                     if let BulkLoginStatus::Failed(err) = &cur.status {
                                         ui.add_space(4.0);
                                         ui.label(RichText::new(err).small().color(t.danger));
                                     }
                                     ui.add_space(8.0);
                                     ui.horizontal(|ui| {
-                                        if secondary_button(ui, t, "Copy Username", true).clicked() {
-                                            action = ModalAction::CopyToClipboard(
-                                                cur.username.clone(),
-                                            );
+                                        if let Some(u) = &cur.username {
+                                            if secondary_button(ui, t, "Copy Username", true)
+                                                .clicked()
+                                            {
+                                                action = ModalAction::CopyToClipboard(u.clone());
+                                            }
                                         }
-                                        if secondary_button(ui, t, "Copy Password", true).clicked() {
-                                            action = ModalAction::CopyToClipboard(
-                                                cur.password.clone(),
-                                            );
+                                        if let Some(p) = &cur.password {
+                                            if secondary_button(ui, t, "Copy Password", true)
+                                                .clicked()
+                                            {
+                                                action = ModalAction::CopyToClipboard(p.clone());
+                                            }
                                         }
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
@@ -438,7 +563,7 @@ pub fn render_modals(
                                         ui.horizontal(|ui| {
                                             let is_cur =
                                                 bulk_login_modal.current_idx == Some(idx);
-                                            let name_text = RichText::new(&entry.username).color(
+                                            let name_text = RichText::new(&entry.label).color(
                                                 if is_cur {
                                                     t.text_primary
                                                 } else {
@@ -450,6 +575,13 @@ pub fn render_modals(
                                             } else {
                                                 name_text
                                             });
+                                            if entry.passkey.is_some() {
+                                                ui.label(
+                                                    RichText::new("· passkey")
+                                                        .small()
+                                                        .color(t.text_muted),
+                                                );
+                                            }
                                             ui.with_layout(
                                                 egui::Layout::right_to_left(egui::Align::Center),
                                                 |ui| match &entry.status {
@@ -654,6 +786,12 @@ pub fn render_modals(
                 ui.horizontal(|ui| {
                     if secondary_button(ui, t, "Re-validate Cookie", true).clicked() {
                         action = ModalAction::RevalidateAccount(edit.account_id.clone());
+                    }
+                    if edit.has_passkey
+                        && secondary_button(ui, t, "Re-login (Passkey)", true).clicked()
+                    {
+                        action = ModalAction::ReloginAccountWithPasskey(edit.account_id.clone());
+                        close_now = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, t, "Save", true).clicked() {

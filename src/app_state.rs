@@ -56,7 +56,7 @@ pub enum UiCommand {
     LockVault,
     StartBrowserLogin {
         group: String,
-        prefill: Option<(String, String)>,
+        prefill: Option<crate::login_webview::LoginPrefill>,
     },
     CancelBrowserLogin,
     ImportCookies {
